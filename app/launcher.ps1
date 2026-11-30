@@ -96,6 +96,48 @@ function Repair-Shortcuts($magmaExe) {
     }
   }
   if ($changed) { ($backup | ConvertTo-Json -Depth 4) | Set-Content -Path $backupPath -Encoding UTF8 }
+  try { Repair-RunKey $magmaExe } catch { Write-Log "자동 실행 고치기 실패: $_" }
+}
+
+# Magma의 'Windows 시작 때 자동 실행'(HKCU Run의 Magma.exe)도 실행기를 거치게 한다.
+# 그대로 두면 로그인 때 Magma가 원격 연결 포트 없이 켜져 Magma Extension이 안 들어간다(2026-11-30 실제 사례).
+# 원래 값은 run-backup.json에 남겨 제거할 때 되돌린다.
+function Repair-RunKey($magmaExe) {
+  if ($env:MAGMAWAND_SHORTCUT_DIRS) { return } # 시험 중에는 실제 시작 프로그램을 건드리지 않음
+  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+  $props = Get-ItemProperty $key -ErrorAction SilentlyContinue
+  if (-not $props) { return }
+  $vbs = Join-Path $Root 'run.vbs'
+  $want = '"' + (Join-Path $env:WINDIR 'System32\wscript.exe') + '" "' + $vbs + '"'
+  $backupPath = Join-Path $Root 'run-backup.json'
+  $backup = @{}
+  if (Test-Path $backupPath) {
+    $b = Get-Content $backupPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($pr in $b.PSObject.Properties) { $backup[$pr.Name] = $pr.Value }
+  }
+  $changed = $false
+  foreach ($pr in $props.PSObject.Properties) {
+    if ($pr.Name -like 'PS*' -or -not ($pr.Value -is [string])) { continue }
+    $v = $pr.Value.Trim()
+    $exe = if ($v.StartsWith('"')) { $v.Substring(1, [Math]::Max(0, $v.IndexOf('"', 1) - 1)) } else { ($v -split '\s+')[0] }
+    if ([IO.Path]::GetFileName($exe) -ine 'Magma.exe') { continue }
+    $backup[$pr.Name] = $pr.Value
+    Set-ItemProperty -Path $key -Name $pr.Name -Value $want
+    $changed = $true
+    Write-Log "자동 실행 연결: $($pr.Name)"
+  }
+  if ($changed) { ($backup | ConvertTo-Json -Depth 3) | Set-Content -Path $backupPath -Encoding UTF8 }
+}
+
+# Magma 본 프로세스(창 주인)가 원격 연결 포트 없이 켜졌는지, 켜진 지 얼마나 됐는지
+function Get-MagmaMain {
+  Get-CimInstance Win32_Process -Filter "Name='Magma.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' } | Select-Object -First 1
+}
+function Test-LauncherRunning {
+  $m = $null
+  if ([Threading.Mutex]::TryOpenExisting('Local\MagmaWandLauncher', [ref]$m)) { $m.Dispose(); return $true }
+  return $false
 }
 
 # ---------------- 업데이트 ----------------
@@ -319,9 +361,12 @@ function Sync-Target($t) {
 
 # ---------------- 창 띄우기 ----------------
 # 확인 창이 다른 창 뒤에 숨지 않게: 화면 밖의 아주 작은 '맨 위' 창을 실제로 띄워 주인으로 삼는다 (안 띄운 주인 창이면 뒤에 숨는 일이 있었음)
+# 작업 표시줄 버튼도 둔다: '바탕 화면 보기' 등으로 함께 최소화되면 버튼이 없어 다시 꺼낼 수 없었다
+# (2026-11-30 실제 사례: 확인 창이 최소화된 채 몇 시간 동안 대답을 기다림)
 function New-Owner {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-  $o = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; StartPosition = 'Manual'; Location = (New-Object System.Drawing.Point(-3000, -3000)); Size = (New-Object System.Drawing.Size(1, 1)); FormBorderStyle = 'None' }
+  $o = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $true; Text = 'Magma Extension'; StartPosition = 'Manual'; Location = (New-Object System.Drawing.Point(-3000, -3000)); Size = (New-Object System.Drawing.Size(1, 1)); FormBorderStyle = 'None' }
+  try { if ($magma) { $o.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($magma) } } catch { }
   $o.Show(); $o.Activate()
   return $o
 }
@@ -364,6 +409,19 @@ if ($Repair) {
   try { Sync-ChromeExtension } catch { Write-Log "크롬 확장 갱신 실패: $_" }
   try { Update-Branding } catch { Write-Log "이름 바꾸기 실패: $_" }
   Repair-Shortcuts $magma
+  # 로그인 때 Magma가 스스로(자동 실행) 포트 없이 막 켜졌으면: 아직 아무것도 안 했을 때라 묻지 않고 실행기로 다시 연다
+  try {
+    $mm = Get-MagmaMain
+    if ($mm -and $mm.CommandLine -notmatch 'remote-debugging-port' -and -not (Test-LauncherRunning)) {
+      $age = ((Get-Date) - $mm.CreationDate).TotalMinutes
+      $up = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalMinutes
+      if ($age -lt 3 -and $up -lt 15) {
+        Write-Log 'Magma가 로그인 때 실행기 없이 켜짐 → 실행기로 다시 열기'
+        Stop-Magma
+        Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + (Join-Path $Root 'run.vbs') + '"')
+      }
+    }
+  } catch { Write-Log "로그인 때 다시 열기 실패: $_" }
   exit 0
 }
 
@@ -437,6 +495,7 @@ try {
     if (((Get-Date) - $lastUpdate).TotalMinutes -ge [double]$Cfg.checkMinutes) {
       $lastUpdate = Get-Date
       try { Update-Files | Out-Null; Load-Wand; Sync-ChromeExtension } catch { Write-Log "업데이트 확인 실패: $_" }
+      try { Repair-RunKey $magma } catch { Write-Log "자동 실행 고치기 실패: $_" }   # Magma가 켜질 때 자동 실행 값을 다시 쓸 수 있음
     }
     Start-Sleep -Milliseconds 1500
   }

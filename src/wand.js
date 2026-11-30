@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.53.4';
+  const VERSION = '0.53.5';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -13527,6 +13527,11 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.53.5',
+      ko: ['컴퓨터를 켤 때 Magma가 저절로 켜지면 Magma Extension이 빠지던 문제를 고쳤어요 (자동 실행도 Magma Extension을 거쳐 켜져요)',
+        '"Magma를 다시 열까요?" 확인 창이 다른 창과 함께 내려가면 사라지던 문제를 고쳤어요 (이제 작업 표시줄에 버튼이 생겨요)'],
+      en: ['Fixed Magma Extension missing when Magma starts by itself when you turn on the computer (auto-start now goes through Magma Extension too)',
+        'Fixed the "Reopen Magma?" question disappearing when it got minimized with other windows (it now has a taskbar button)'] },
     { v: '0.53.4',
       ko: ['★ 대칭 자에서 리퀴파이(픽셀 유동화)도 대칭으로 작동해요 (건너편은 거울 방향으로 밀림, Ctrl+Z 한 번에 함께 되돌림)'],
       en: ['★ Liquify now works with the symmetry ruler (the other side is pushed in the mirrored direction, and one Ctrl+Z undoes both)'] },

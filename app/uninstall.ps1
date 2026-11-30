@@ -22,6 +22,16 @@ if (Test-Path $backupPath) {
     $s.Save()
   }
 }
+# Magma 자동 실행(시작 프로그램) 원래대로
+$runBackup = Join-Path $Root 'run-backup.json'
+if (Test-Path $runBackup) {
+  $rk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+  $b = Get-Content $runBackup -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($pr in $b.PSObject.Properties) {
+    $cur = (Get-ItemProperty $rk -ErrorAction SilentlyContinue).($pr.Name)
+    if ($cur -and $cur -like '*run.vbs*') { Set-ItemProperty -Path $rk -Name $pr.Name -Value $pr.Value }
+  }
+}
 # 예전 이름(마법봉)·새 이름(Extension) 바로가기 모두
 foreach ($n in @('Magma (마법봉).lnk', 'Magma (Extension).lnk')) { $own = Join-Path ([Environment]::GetFolderPath('Programs')) $n; if (Test-Path $own) { Remove-Item $own -Force } }
 foreach ($n in @('Magma 마법봉 (업데이트 확인).lnk', 'Magma Extension (업데이트 확인).lnk')) { $startup = Join-Path ([Environment]::GetFolderPath('Startup')) $n; if (Test-Path $startup) { Remove-Item $startup -Force } }
