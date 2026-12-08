@@ -253,50 +253,47 @@ function Get-Targets {
   try { return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 2 -UseBasicParsing } catch { return $null }
 }
 
-# ---------------- Better Magma 연동 (광고 숨기기) ----------------
-# 사용자가 크롬에 'Better Magma' 확장을 설치해 두었으면, 그 확장의 코드를 데스크톱 앱에도 그대로 적용한다.
-# (남의 코드를 이 프로젝트에 복사·배포하지 않고, 사용자가 이미 설치한 것을 쓴다)
+# ---------------- 광고 숨기기 (adblock.js, 이 확장의 코드) ----------------
+# 예전에는 크롬에 설치된 'Better Magma' 확장의 코드를 빌려 썼다. 이제는 같은 방식으로 직접 만든 adblock.js를 쓴다(v0.56).
+# 켜고 끄기는 Magma 화면의 Window 메뉴 → '광고 숨기기'(localStorage magmaWand.adblock = '1'), 기본은 꺼짐.
 # 이 코드는 페이지가 시작되기 전에 들어가야 제대로 동작하므로, 화면(타깃)마다 연결을 열어 둔 채
 # '새 문서마다 실행' 스크립트로 등록한다. 연결을 닫으면 등록이 풀리므로 Magma가 켜져 있는 동안 유지한다.
-function Find-BetterMagma {
-  $roots = @(
-    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'),
-    (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data')
-  )
-  foreach ($root in $roots) {
+function Load-Adblock {
+  $p = Join-Path $Cache 'adblock.js'
+  if (-not (Test-Path $p)) { return $null }
+  return [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8)
+}
+# 이 컴퓨터의 크롬·엣지에 Better Magma가 설치돼 있었는지 (예전 광고 숨기기 사용자 → 처음 한 번 켜 주기 위해서만 봄)
+function Test-HadBetterMagma {
+  foreach ($root in @((Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data'))) {
     if (-not (Test-Path $root)) { continue }
-    $mans = Get-ChildItem -Path $root -Filter 'manifest.json' -Recurse -Depth 4 -ErrorAction SilentlyContinue |
-      Where-Object { $_.FullName -match '\\Extensions\\' }
-    foreach ($m in $mans) {
-      try {
-        $j = Get-Content $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($j.name -ne 'Better Magma') { continue }
-        $dir = Split-Path $m.FullName -Parent
-        $src = ''
-        foreach ($cs in $j.content_scripts) {
-          foreach ($f in $cs.js) { $src += [IO.File]::ReadAllText((Join-Path $dir $f), [Text.Encoding]::UTF8) + "`n;`n" }
-        }
-        if ($src) { Write-Log "Better Magma 찾음: v$($j.version)"; return $src }
-      } catch { }
+    foreach ($prof in (Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue)) {
+      if (Test-Path (Join-Path $prof.FullName 'Extensions\ddhihheflhonhdfohkbdfkdlcalkajbj')) { return $true }
     }
   }
-  return $null
+  return $false
 }
-$BMSrc = $null
+$HadBM = $false
+$AdSrc = $null
 $Persist = @{}   # 타깃 id → 열어 둔 연결
 $StartedAt = $null; $Reloaded = @{}
 function Ensure-StartScript($t) {
-  if (-not $BMSrc) { return }
+  if (-not $AdSrc) { return }
   $p = $Persist[$t.id]
   if ($p -and $p.ws.State -eq [Net.WebSockets.WebSocketState]::Open) { return }
+  # 켜져 있는지 확인. 예전에 Better Magma로 광고를 숨기던 컴퓨터는 처음 한 번만 '켜짐'으로 옮겨 준다(아직 고른 적 없을 때만)
+  $mig = if ($script:HadBM) { 'true' } else { 'false' }
+  $expr = "(function(){try{if($mig&&localStorage.getItem('magmaWand.adblock')===null)localStorage.setItem('magmaWand.adblock','1');return localStorage.getItem('magmaWand.adblock')==='1'}catch(e){return false}})()"
+  $adOn = $false
+  try { $r = Invoke-Cdp $t.webSocketDebuggerUrl @(@{ method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true } }) 3000; $adOn = ($r[0].result.result.value -eq $true) } catch { }
   $ws = New-Object System.Net.WebSockets.ClientWebSocket
   if (-not $ws.ConnectAsync([Uri]$t.webSocketDebuggerUrl, $CT).Wait(4000)) { $ws.Dispose(); return }
   $id = 0
   # '새 문서마다 실행' 등록은 Page 기능이 켜져 있어야 동작하고, 끄면 풀린다(실측). 그래서 켜 둔 채 유지한다.
   foreach ($c in @(
       @{ method = 'Page.enable'; params = @{} },
-      @{ method = 'Page.addScriptToEvaluateOnNewDocument'; params = @{ source = $BMSrc } },
-      @{ method = 'Runtime.evaluate'; params = @{ expression = $BMSrc } })) {
+      @{ method = 'Page.addScriptToEvaluateOnNewDocument'; params = @{ source = $AdSrc } },
+      @{ method = 'Runtime.evaluate'; params = @{ expression = $AdSrc } })) {
     $id++
     $json = @{ id = $id; method = $c.method; params = $c.params } | ConvertTo-Json -Compress -Depth 8
     $seg = New-Object 'System.ArraySegment[byte]' -ArgumentList (, [Text.Encoding]::UTF8.GetBytes($json))
@@ -304,7 +301,8 @@ function Ensure-StartScript($t) {
   }
   # 실행기가 방금 Magma를 열었다면(아직 그림을 그리기 전) 한 번 새로고침해서 처음부터 적용
   # (첫 화면이 등록보다 먼저 떠 버리면 광고 칸 자리가 화면 배치에 남는다)
-  if ($script:StartedAt -and ((Get-Date) - $script:StartedAt).TotalSeconds -lt 30 -and -not $script:Reloaded.ContainsKey($t.id)) {
+  # 광고 숨기기를 켠 경우에만 (꺼져 있으면 새로고침할 이유가 없음)
+  if ($adOn -and $script:StartedAt -and ((Get-Date) - $script:StartedAt).TotalSeconds -lt 30 -and -not $script:Reloaded.ContainsKey($t.id)) {
     $script:Reloaded[$t.id] = $true
     $id++
     $json = @{ id = $id; method = 'Page.reload'; params = @{} } | ConvertTo-Json -Compress
@@ -455,7 +453,8 @@ try {
   }
 
   Load-Wand
-  try { $BMSrc = Find-BetterMagma } catch { $BMSrc = $null }
+  try { $AdSrc = Load-Adblock } catch { $AdSrc = $null }
+  try { $HadBM = Test-HadBetterMagma; if ($HadBM) { Write-Log '예전 Better Magma 사용 → 광고 숨기기 기본 켜짐' } } catch { $HadBM = $false }
   $lastUpdate = Get-Date
   $misses = 0
   while ($true) {
@@ -494,7 +493,7 @@ try {
     # 1분마다 새 버전 확인(작은 version.json만, 새 버전일 때만 내려받음) → 받으면 다음 바퀴에서 열린 화면에 바로 바꿔 끼움
     if (((Get-Date) - $lastUpdate).TotalMinutes -ge [double]$Cfg.checkMinutes) {
       $lastUpdate = Get-Date
-      try { Update-Files | Out-Null; Load-Wand; Sync-ChromeExtension } catch { Write-Log "업데이트 확인 실패: $_" }
+      try { Update-Files | Out-Null; Load-Wand; $AdSrc = Load-Adblock; Sync-ChromeExtension } catch { Write-Log "업데이트 확인 실패: $_" }
       try { Repair-RunKey $magma } catch { Write-Log "자동 실행 고치기 실패: $_" }   # Magma가 켜질 때 자동 실행 값을 다시 쓸 수 있음
     }
     Start-Sleep -Milliseconds 1500

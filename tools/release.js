@@ -69,6 +69,7 @@ if (!kill) {
   fs.writeFileSync(wandPath, wand);
   fs.copyFileSync(wandPath, p('extension', 'wand.js')); // 크롬 확장 기본 버전
 }
+fs.copyFileSync(p('src', 'adblock.js'), p('extension', 'adblock.js')); // 광고 숨기기 (크롬: document_start / 앱: 실행기가 등록)
 
 // 2) PowerShell 파일은 BOM이 있어야 한국어가 안 깨진다 (Windows PowerShell 5.1)
 for (const f of fs.readdirSync(p('app')).filter((f) => f.endsWith('.ps1'))) {
@@ -81,6 +82,8 @@ fs.rmSync(DIST, { recursive: true, force: true });
 fs.mkdirSync(DIST);
 if (kill) fs.writeFileSync(path.join(DIST, 'wand.js'), KILL_STUB);
 else fs.copyFileSync(wandPath, path.join(DIST, 'wand.js'));
+if (kill) fs.writeFileSync(path.join(DIST, 'adblock.js'), 'window.__mwAdblock = { on: false, killed: true };' + String.fromCharCode(10));
+else fs.copyFileSync(p('src', 'adblock.js'), path.join(DIST, 'adblock.js'));
 for (const f of ['launcher.ps1', 'boot.ps1', 'run.vbs', 'install.ps1', 'uninstall.ps1', 'MagmaWand-Setup.cmd']) {
   fs.copyFileSync(p('app', f), path.join(DIST, f));
 }
@@ -91,7 +94,7 @@ execFileSync('powershell.exe', ['-NoProfile', '-Command',
 
 // 자동 업데이트 대상 = version.json의 files
 const files = {};
-for (const f of ['wand.js', 'launcher.ps1', 'magma-wand-chrome.zip', 'uninstall.ps1']) files[f] = sha(path.join(DIST, f));
+for (const f of ['wand.js', 'adblock.js', 'launcher.ps1', 'magma-wand-chrome.zip', 'uninstall.ps1']) files[f] = sha(path.join(DIST, f));
 fs.writeFileSync(path.join(DIST, 'version.json'),
   JSON.stringify({ version, date: new Date().toISOString(), notes, files }, null, 2));
 console.log(`dist 준비 완료: v${version}`);

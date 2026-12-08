@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.55.0';
+  const VERSION = '0.56.0';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -13470,9 +13470,39 @@ void main(){
       const dl = fx, dr = 1 - fx, dt = fy, db = 1 - fy, m = Math.min(dl, dr, dt, db);
       if (m > 0.28) return { type: 'tab', g, rect: r };
       const side = m === dl ? 'w' : m === dr ? 'e' : m === dt ? 'n' : 's';
+      // 묶음 가장자리 바로 안쪽(22px) = 그 묶음이 들어 있는 줄(벽에 붙은 컬럼) 전체 옆에 새 컬럼
+      const px = side === 'w' ? e.clientX - r.left : side === 'e' ? r.right - e.clientX : side === 'n' ? e.clientY - r.top : r.bottom - e.clientY;
+      if (px <= 22) { const col = dkColumnOf(g, side); if (col) return { type: 'col', node: col.node, side, rect: col.rect }; }
       return { type: 'side', g, side, rect: r };
     }
     return { type: 'float' };
+  }
+  // 묶음 g를 품은 줄(컬럼·가로줄): 위로 올라가며 같은 방향으로 나뉜 곳의 칸을 찾는다 (그 칸 옆에 새 줄을 끼울 수 있게)
+  // 그림판이 든 칸은 빼고(그건 화면 가장자리로 놓기), 바로 위 칸이면 지금처럼 '그 묶음 옆'과 같으므로 뺀다
+  function dkColumnOf(g, side) {
+    const dir = side === 'w' || side === 'e' ? 'h' : 'v';
+    let node = g, pi = dkParentOf(g);
+    while (pi && pi.parent) {
+      if (pi.parent.d === dir) {
+        if (node === g || dkHasCanvas(node)) return null;
+        const rect = dkNodeRect(node);
+        return rect ? { node, rect } : null;
+      }
+      node = pi.parent; pi = dkParentOf(node);
+    }
+    return null;
+  }
+  function dkNodeRect(n) {
+    let L = Infinity, T = Infinity, Rr = -Infinity, B = -Infinity;
+    const walk = (c) => {
+      if (c.k === 's') { c.c.forEach(walk); return; }
+      if (c.k !== 'g') return;
+      const fr = DK.frames.get(c.id); if (!fr || fr.style.display === 'none') return;
+      const q = fr.getBoundingClientRect(); if (!(q.width > 0)) return;
+      L = Math.min(L, q.left); T = Math.min(T, q.top); Rr = Math.max(Rr, q.right); B = Math.max(B, q.bottom);
+    };
+    walk(n);
+    return L < Rr ? { left: L, top: T, right: Rr, bottom: B, width: Rr - L, height: B - T } : null;
   }
   function dkShowTarget(d, e) {
     const R = d.R, t = d.target;
@@ -13481,6 +13511,7 @@ void main(){
     let r = null;
     if (t.type === 'root') { const W = 240, H = 200; r = t.side === 'w' ? [0, 0, W, R.height] : t.side === 'e' ? [R.width - W, 0, W, R.height] : t.side === 'n' ? [0, 0, R.width, H] : [0, R.height - H, R.width, H]; }
     else if (t.type === 'tab') r = [t.rect.left - R.left, t.rect.top - R.top, t.rect.width, t.rect.height];
+    else if (t.type === 'col') { const q = t.rect, x = q.left - R.left, y = q.top - R.top, W = 120; r = t.side === 'w' ? [x - W, y, W, q.height] : t.side === 'e' ? [x + q.width, y, W, q.height] : t.side === 'n' ? [x, y - W, q.width, W] : [x, y + q.height, q.width, W]; }
     else if (t.type === 'side') { const q = t.rect, x = q.left - R.left, y = q.top - R.top; r = t.side === 'w' ? [x, y, q.width / 2, q.height] : t.side === 'e' ? [x + q.width / 2, y, q.width / 2, q.height] : t.side === 'n' ? [x, y, q.width, q.height / 2] : [x, y + q.height / 2, q.width, q.height / 2]; }
     DK.hl.style.display = r ? '' : 'none';
     DK.hl.classList.toggle('mx-tabhl', t.type === 'tab');
@@ -13528,6 +13559,15 @@ void main(){
         const node = { k: 's', d: dir, c: first ? [g, t.g] : [t.g, g], z: first ? [sz, sz] : [sz, sz], f: first ? 1 : 0 };
         if (pi && pi.parent) pi.parent.c[pi.index] = node; else DK.lay.root = node;
       }
+      return;
+    }
+    if (t.type === 'col') {
+      const g = dkTake(d);
+      const pi = dkParentOf(t.node);
+      if (!pi || !pi.parent) { DK.lay.fl.push({ g, x: e.clientX - R.left - 60, y: e.clientY - R.top - 10, w: 240, h: 300 }); return; }
+      const P = pi.parent, first = t.side === 'w' || t.side === 'n', at = first ? pi.index : pi.index + 1;
+      P.c.splice(at, 0, g); P.z.splice(at, 0, size(P.d === 'h'));
+      if (P.f >= at) P.f++;
       return;
     }
     if (t.type === 'root') {
@@ -13588,6 +13628,15 @@ void main(){
     for (const t of ['Square', 'Triangle']) item(t === 'Square' ? L('사각형', 'Square') : L('삼각형', 'Triangle'), wheel === t.toLowerCase(), () => dkLayoutOption(t));
     head(L('그리기', 'Drawing'));
     item(L('멈추면 도형으로 보정', 'Hold to snap shapes (QuickShape)'), qsOn(), () => { S.qsOn = !qsOn(); saveSettings(); });
+    head(L('광고', 'Ads'));
+    { let adOn = false; try { adOn = localStorage.getItem('magmaWand.adblock') === '1'; } catch { /* 무시 */ }
+      item(L('광고 숨기기 (새로고침 후 적용)', 'Hide ads (applies after reload)'), adOn, () => {
+        try { localStorage.setItem('magmaWand.adblock', adOn ? '0' : '1'); } catch { /* 무시 */ }
+        const live = !!window.__mwAdblock;
+        toast(!live && !adOn ? L('광고 숨기기를 켰어요. Magma Extension을 새로 받은 뒤(크롬은 크롬을 다시 켠 뒤) 새로고침하면 적용돼요', 'Hide ads is on. Reload after Magma Extension updates (in Chrome, after restarting Chrome)')
+          : adOn ? L('광고 숨기기를 껐어요. 새로고침(F5)하면 광고가 다시 보여요', 'Hide ads is off. Reload (F5) to show ads again')
+          : L('광고 숨기기를 켰어요. 새로고침(F5)하면 적용돼요', 'Hide ads is on. Reload (F5) to apply'));
+      }); }
     head(L('확장 언어', 'Extension language'));
     let lv = 'auto'; try { lv = JSON.parse(localStorage.getItem('magmaWand.settings') || '{}').lang || 'auto'; } catch { /* 무시 */ }
     item(L('자동 (Magma 계정 언어)', 'Auto (Magma account language)'), lv === 'auto', () => setExtLang('auto'));
@@ -13878,6 +13927,13 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.56.0',
+      ko: ['★ 창 붙이기: 오른쪽·왼쪽 벽에 붙은 줄(컬럼) 옆에 새 줄을 만들 수 있어요. 창을 끌어 그 줄의 안쪽 가장자리 바로 위에 놓으면 줄 전체 높이로 새 줄이 생겨요 (위·아래 줄도 같아요)',
+        '★ 광고 숨기기가 Magma Extension에 들어왔어요 (Window 메뉴 → 광고 숨기기). 이제 Better Magma 확장이 없어도 돼요. 예전에 Better Magma를 쓰던 컴퓨터는 저절로 켜져요',
+        '광고 숨기기는 Magma 약관에 따라 불이익이 있을 수 있으니 본인 판단으로 켜 주세요 (데스크톱 앱은 다시 연 뒤, 크롬은 크롬을 다시 켠 뒤 적용)'],
+      en: ['★ Docking: you can add a new column next to a column on the left or right wall. Drag a window onto the inner edge of that column to add a full-height column (top and bottom rows work the same way)',
+        '★ Hide ads is now built into Magma Extension (Window menu → Hide ads), so Better Magma is no longer needed. Computers that used Better Magma get it turned on automatically',
+        'Hiding ads may go against Magma terms, so turn it on at your own judgment (desktop app: after reopening; Chrome: after restarting Chrome)'] },
     { v: '0.55.0',
       ko: ['★ 클립 스튜디오 같은 툴 슬라이더 창이 생겼어요 (Window 메뉴 → 툴 슬라이더로 켜기). 브러시 두께와 불투명도를 슬라이더로 바꿔요',
         '창 크기에 따라 모양이 바뀌어요: 좁고 길면 한 줄, 넓히면 두 줄, 가로로 길면 가로 슬라이더, 아주 작으면 동그라미만',
