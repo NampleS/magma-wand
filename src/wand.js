@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.53.5';
+  const VERSION = '0.54.0';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -82,6 +82,8 @@
     target.addEventListener(type, fn, opts);
     cleanups.push(() => target.removeEventListener(type, fn, opts));
   }
+  // 컬러 히스토리: 그림판을 누른 순간을 가장 먼저 본다(다른 기능이 누름을 가로채 멈추기 전에). 본문은 chOnDown(아래 컬러 히스토리 칸)
+  on(window, 'pointerdown', (e) => { try { chOnDown(e); } catch { /* 무시 */ } }, true);
   // ---------- 단축키는 어디에 포커스가 있든 보드로 ----------
   // Magma는 키를 받은 요소가 input·select·글 상자면 단축키를 무시한다(소스: 대상이 input|textarea|select·contenteditable이면 무시,
   // 단 e.allowKeyboardService가 있으면 받음). 체크 칸·색 고르기·드롭다운·슬라이더·숫자 칸·단추를 한 번 누르면 포커스가 남아
@@ -11837,6 +11839,108 @@ void main(){
     } finally { NAV.going = false; }
   }
   cleanups.push(() => { cancelAnimationFrame(NAV.raf); NAV.img?.close?.(); NAV.el?.remove(); NAV.el = null; });
+
+  // ---------- 컬러 히스토리 (클립 스튜디오처럼) ----------
+  // 색을 고르기만 해서는 안 남고, 그 색으로 그림판에 한 획이라도 칠해야 남는다(누르는 순간 = 칠하기 시작).
+  // 가장 최근 색이 왼쪽 위, 같은 색을 다시 쓰면 맨 앞으로. 가로 16칸 고정(창을 넓히면 칸이 커짐). 투명색도 남김(체크 무늬).
+  // 칸을 누르면 그 색을 고르고, 올리면 아래 칸에 R·G·B 값. 이 컴퓨터에만 저장(보드·다른 참여자와 상관없음).
+  const CH_KEY = 'magmaWand.colorHistory', CH_MAX = 256, CH_COLS = 16;
+  const CH = { el: null, grid: null, nums: null, list: null, sig: '', cur: '', menu: null };
+  function chList() {
+    if (!CH.list) { try { const a = JSON.parse(localStorage.getItem(CH_KEY) || '[]'); CH.list = Array.isArray(a) ? a.filter((c) => c === 'T' || /^[0-9a-f]{6}$/.test(c)).slice(0, CH_MAX) : []; } catch { CH.list = []; } }
+    return CH.list;
+  }
+  function chSave() { try { localStorage.setItem(CH_KEY, JSON.stringify(chList())); } catch { /* 무시 */ } }
+  function chAdd(c) {
+    const l = chList();
+    if (l[0] === c) return;
+    const i = l.indexOf(c); if (i >= 0) l.splice(i, 1);
+    l.unshift(c); if (l.length > CH_MAX) l.length = CH_MAX;
+    chSave(); chBuild();
+  }
+  const chHex = (E) => (E && Number.isFinite(E.primaryColor) ? ((E.primaryColor >>> 8) & 0xffffff).toString(16).padStart(6, '0') : null);
+  // 지금 도구로 누르면 색이 칠해지는지 (지우개·섞기·선택·지우기 모드는 아님)
+  function chPaints() {
+    if (S.active) return (S.tool === 'brush' && !!ADV.brush && ADV.brush.blend !== 'erase') || (S.tool === 'wand' && S.action === 'fill');
+    const t = currentTool();
+    if (t === 'faPencil' || t === 'faPaintBrush' || t === 'faSquare' || t === 'faCircle' || t === 'faSplotch') return true;
+    if (t === 'faFillDrip') { try { return !fgConfig().clear; } catch { return true; } }
+    if (t === 'lassoBrushIcon') { try { return getBrushMode() !== 'erase'; } catch { return true; } }
+    return false;
+  }
+  function chOnDown(e) {
+    if (destroyed || !e.isTrusted || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || spaceDown) return;
+    const c = getCanvas();
+    if (!c || e.target !== c || !chPaints()) return;
+    if (S.alpha) { chAdd('T'); return; } // 투명색으로 칠함(지우기)
+    const h = chHex(getEditor());
+    if (h) chAdd(h);
+  }
+  function chEl() {
+    if (CH.el) return CH.el;
+    const el = document.createElement('div'); el.className = 'mw-ch mw-el';
+    const grid = document.createElement('div'); grid.className = 'mw-chg thin-dark-scrollbar';
+    const bar = document.createElement('div'); bar.className = 'mw-chb mw-noi18n';
+    CH.nums = ['#e0281e', '#1fae2e', '#2a54e6'].map((col) => {
+      const s = document.createElement('span'), i = document.createElement('i'), b = document.createElement('b');
+      i.style.background = col; s.append(i, b); bar.appendChild(s); return b;
+    });
+    el.append(grid, bar);
+    el.addEventListener('pointerdown', (e) => { if (e.target !== grid) e.preventDefault(); }); // 그림판의 키보드 입력을 뺏지 않게
+    grid.addEventListener('click', (e) => { const x = e.target.closest('.mw-chc'); if (x) chPick(x.dataset.c); });
+    grid.addEventListener('pointerover', (e) => { const x = e.target.closest('.mw-chc'); chShowRgb(x ? x.dataset.c : null); });
+    grid.addEventListener('pointerleave', () => chShowRgb(null));
+    grid.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); chMenu(e); });
+    CH.el = el; CH.grid = grid; CH.sig = '';
+    chBuild();
+    return el;
+  }
+  function chShowRgb(c) {
+    if (!CH.nums) return;
+    const n = c && c !== 'T' ? parseInt(c, 16) : null;
+    const v = n == null ? ['', '', ''] : [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    CH.nums.forEach((b, k) => { b.textContent = String(v[k]); });
+  }
+  function chBuild() {
+    const g = CH.grid, l = chList(), sig = l.join();
+    if (!g || CH.sig === sig) { chSync(); return; }
+    CH.sig = sig; CH.cur = undefined; g.textContent = '';
+    for (const c of l) {
+      const d = document.createElement('div'); d.className = 'mw-chc' + (c === 'T' ? ' tr' : ''); d.dataset.c = c;
+      if (c !== 'T') d.style.background = '#' + c;
+      g.appendChild(d);
+    }
+    chSync();
+  }
+  // 지금 고른 색(또는 투명색)의 칸에 테두리
+  function chSync() {
+    if (!CH.grid || !CH.grid.isConnected) return;
+    const cur = S.alpha ? 'T' : chHex(getEditor());
+    if (cur === CH.cur) return;
+    CH.cur = cur;
+    for (const d of CH.grid.children) d.classList.toggle('on', d.dataset.c === cur);
+  }
+  async function chPick(c) {
+    if (c === 'T') { if (!S.alpha) await setAlpha(true); chSync(); return; }
+    if (S.alpha) await setAlpha(false);
+    if (!setPrimaryHex(c)) status(L('색을 바꾸지 못했어요 (색상환이 보이게 해 주세요)', 'Could not change the color (please show the color wheel)'));
+    setTimeout(chSync, 60);
+  }
+  function chMenu(e) {
+    CH.menu?.remove();
+    const cell = e.target.closest('.mw-chc');
+    const m = document.createElement('div'); m.className = 'dropdown-menu show mx-winmenu mw-el'; CH.menu = m;
+    Object.assign(m.style, { position: 'fixed', left: Math.min(e.clientX, innerWidth - 230) + 'px', top: Math.min(e.clientY, innerHeight - 100) + 'px', right: 'auto', zIndex: 100000 });
+    const item = (t, ok, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'dropdown-item mx-wi'; b.textContent = t; b.disabled = !ok; if (!ok) b.classList.add('disabled');
+      b.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); close(); fn(); chSave(); chBuild(); }); m.appendChild(b); };
+    item(L('이 색 지우기', 'Delete this color'), !!cell, () => { const l = chList(), i = l.indexOf(cell.dataset.c); if (i >= 0) l.splice(i, 1); });
+    item(L('모두 지우기', 'Clear all'), chList().length > 0, () => { chList().length = 0; });
+    const close = () => { m.remove(); CH.menu = null; window.removeEventListener('pointerdown', out, true); };
+    const out = (ev) => { if (!m.contains(ev.target)) close(); };
+    document.body.appendChild(m); setTimeout(() => window.addEventListener('pointerdown', out, true), 0);
+  }
+  for (const t of ['pointerup', 'keyup', 'change']) on(window, t, () => { if (CH.grid && CH.grid.isConnected) setTimeout(chSync, 60); }, true); // 색을 바꾸면 테두리도
+  cleanups.push(() => { CH.menu?.remove(); CH.el?.remove(); CH.el = CH.grid = CH.nums = null; });
   // 따로 된 창(패널)에 넣는 레이어 속성: 고른 레이어가 바뀌면 다시 만든다
   const LPD = { el: null, uid: undefined };
   function lpDockEl() {
@@ -12157,6 +12261,15 @@ void main(){
     html.mw-tg-dragging, html.mw-tg-dragging * { cursor: grabbing !important; }
     .mw-nav { position: absolute; inset: 0; background: #161616; overflow: hidden; }
     .mw-nav canvas { width: 100%; height: 100%; display: block; cursor: pointer; touch-action: none; }
+    .mw-ch { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .mw-chg { flex: 1 1 auto; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 1px; padding: 1px; align-content: start; background: rgba(0,0,0,.38); box-sizing: border-box; }
+    .mw-chc { aspect-ratio: 1 / 1; min-width: 0; cursor: pointer; box-sizing: border-box; }
+    .mw-chc.tr { background: repeating-conic-gradient(#d9d9d9 0 25%, #fff 0 50%) 0 0 / 50% 50%; }
+    .mw-chc.on { box-shadow: inset 0 0 0 1px #fff, inset 0 0 0 2px #000; }
+    .mw-chb { flex: 0 0 auto; height: 20px; display: flex; align-items: center; gap: 10px; padding: 0 6px; font-size: 11px; line-height: 20px; color: #ddd; user-select: none; }
+    .mw-chb span { display: inline-flex; align-items: center; gap: 4px; min-width: 34px; }
+    .mw-chb i { width: 8px; height: 8px; display: inline-block; flex: 0 0 auto; }
+    .mw-chb b { font-weight: 400; font-variant-numeric: tabular-nums; }
     .mw-lp-cap { display: flex; align-items: center; gap: 6px; margin: 4px 0 5px; font-size: 11px; color: #a3a5ad; }
     .mw-lp-cap::after { content: ''; flex: 1; height: 1px; background: rgba(255,255,255,.14); }
     .mw-lp-fxbox { display: flex; justify-content: flex-end; gap: 2px; padding: 3px; margin: 0 0 6px; border: 1px solid rgba(255,255,255,.12); border-radius: 3px; background: rgba(0,0,0,.18); }
@@ -12717,6 +12830,7 @@ void main(){
     { id: 'bsize', title: '브러시 크기', en: 'Brush Size', sel: [], kind: 'fill', make: () => bszPanelEl() }, // 확장이 만든 패널 (Magma 요소 없음)
     { id: 'lprops', title: '레이어 속성', en: 'Layer Properties', sel: [], kind: 'fill', make: () => lpDockEl() },
     { id: 'navi', title: '네비게이터', en: 'Navigator', sel: [], kind: 'fill', make: () => navEl() }, // 클립 스튜디오 네비게이터 (처음엔 숨김) // 클립 스튜디오처럼 따로 된 창 (처음엔 레이어 창 바로 위)
+    { id: 'chist', title: '컬러 히스토리', en: 'Color History', sel: [], kind: 'fill', make: () => chEl() }, // 클립 스튜디오 컬러 히스토리 (처음엔 숨김)
     { id: 'layers', title: '레이어', en: 'Layers', sel: ['.editor-right editor-layers'], kind: 'fill', origin: '.container3' },
   ];
   const dkTitle = (p) => (p ? (LANG_EN() ? p.en || p.title : p.title) : '');
@@ -12881,7 +12995,7 @@ void main(){
   function dkEnsureAll() {
     const have = new Set([...dkAllGroups().flatMap((g) => g.t), ...(DK.lay.h || [])]);
     let k = 0;
-    for (const id of ['lprops', 'navi']) if (!have.has(id)) { DK.lay.h = DK.lay.h || []; DK.lay.h.push(id); have.add(id); } // 레이어 속성 창은 처음엔 숨김 (열면 레이어 창 위에)
+    for (const id of ['lprops', 'navi', 'chist']) if (!have.has(id)) { DK.lay.h = DK.lay.h || []; DK.lay.h.push(id); have.add(id); } // 레이어 속성 창은 처음엔 숨김 (열면 레이어 창 위에)
     for (const p of DOCK_PANELS) if (!have.has(p.id) && dkHasContent(p.id)) { DK.lay.fl.push({ g: { k: 'g', id: dkUid(), t: [p.id], a: p.id }, x: 120 + 30 * k, y: 80 + 30 * k, w: 260, h: 260 }); k++; }
   }
   // ---- 그리기 ----
@@ -13230,7 +13344,7 @@ void main(){
     const cur = localStorage.getItem('settings-sliders') || 'full';
     for (const [v, t] of [['super-simple', 'Super Simple'], ['simple', 'Simple'], ['full', 'Full']]) item(t, cur === v, () => dkLayoutOption(t + ' mode'));
     const er = document.querySelector('.editor-right');
-    item(L('브러시 목록', 'Brush list'), !!(er && er.classList.contains('has-brush-list')), () => dkLayoutOption('Brush list'));
+    item(L('브러시 목록', 'Brush list'), !!(er && er.classList.contains('has-brush-list')), () => dkLayoutOption('Preset list'));
     item(L('두 줄', 'Two columns'), !!document.querySelector('.has-two-columns'), () => dkLayoutOption('Two columns'));
     head(L('색상환', 'Color wheel'));
     let wheel = 'square'; try { wheel = (JSON.parse(localStorage.getItem('settings') || '{}').colorWheelMode) || 'square'; } catch { /* 무시 */ }
@@ -13415,7 +13529,7 @@ void main(){
       { let hid = false; try { hid = localStorage.getItem('settings-hide-brushes') === 'y'; } catch { /* 무시 */ }
         const Ed = getEditor();
         if (hid && dkPanelShown('presets') && !(Ed && Ed.drawingInProgress) && SYM.down == null && performance.now() - (DK.blT || 0) > 8000 && (DK.blN || 0) < 3) {
-          DK.blT = performance.now(); DK.blN = (DK.blN || 0) + 1; dkLayoutOption('Brush list').catch(() => { });
+          DK.blT = performance.now(); DK.blN = (DK.blN || 0) + 1; dkLayoutOption('Preset list').catch(() => { });
         } }
       // 안전장치: 숨긴 원래 칸에 처음 보는 Magma 조각이 남아 있으면(Magma 업데이트 등) 안 보이게 갇히지 않도록 원래 화면으로
       const left = [...document.querySelectorAll('.editor-right *, .editor-left *')].filter((el) => el.tagName.includes('-') && !el.closest('.mx-pbody') && !el.closest('.mw-el') && el.getBoundingClientRect().width > 0);
@@ -13527,6 +13641,13 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.54.0',
+      ko: ['★ 클립 스튜디오 같은 컬러 히스토리 창이 생겼어요 (Window 메뉴 → 컬러 히스토리로 켜기)',
+        '색을 고르기만 해서는 안 남고, 그 색으로 한 획이라도 칠해야 왼쪽 위부터 남아요. 칸을 누르면 그 색을 골라요',
+        '가로 16칸 고정이라 창을 넓히면 칸이 커져요. 칸에 마우스를 올리면 아래에 R·G·B 값이 보여요 (오른쪽 클릭: 지우기)'],
+      en: ['★ New Color History window like Clip Studio (turn it on from Window menu → Color History)',
+        'Picking a color alone does not add it; it is added from the top left once you paint at least one stroke with it. Click a cell to pick that color',
+        'It always has 16 columns, so widening the window makes the cells bigger. Hover a cell to see its R, G, B values at the bottom (right-click: delete)'] },
     { v: '0.53.5',
       ko: ['컴퓨터를 켤 때 Magma가 저절로 켜지면 Magma Extension이 빠지던 문제를 고쳤어요 (자동 실행도 Magma Extension을 거쳐 켜져요)',
         '"Magma를 다시 열까요?" 확인 창이 다른 창과 함께 내려가면 사라지던 문제를 고쳤어요 (이제 작업 표시줄에 버튼이 생겨요)'],
