@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.56.1';
+  const VERSION = '0.57.0';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -12059,8 +12059,13 @@ void main(){
   // 손잡이·숫자를 지금 값으로
   function tsPaint() {
     const kind = tsKind();
+    // 불투명도 동그라미 = 지금 고른 색을 불투명도만큼 비치게(아래 격자 바탕이 보임). 투명색(S.alpha)이면 격자만
+    const hex = S.alpha ? null : chHex(getEditor()), opv = tsGet('op', kind);
+    const rgb = hex ? [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',') : null;
+    const fill = rgb ? `rgba(${rgb},${opv == null ? 1 : opv / 100})` : 'transparent', solid = rgb ? `rgb(${rgb})` : '#000';
     for (const root of [TS.el, TS.sub]) {
       if (!root) continue;
+      if (root.__tsc !== fill + solid) { root.__tsc = fill + solid; root.style.setProperty('--tsc', fill); root.style.setProperty('--tsco', solid); }
       for (const k of ['size', 'op']) {
         const v = tsGet(k, kind), on = kind && v != null;
         for (const n of root.querySelectorAll('.mw-ts-' + k + ' .mw-tsb b, .mw-tsb.mw-ts-' + k + ' b')) n.textContent = on ? (k === 'size' ? (tsDec(v, kind) ? v.toFixed(1) : String(Math.round(v))) : String(Math.round(v))) : ''; // lang-ok: 확장 내부 키(size/op) 비교, Magma 글자 아님
@@ -12478,7 +12483,7 @@ void main(){
     .mw-ts { position: absolute; inset: 0; display: flex; box-sizing: border-box; padding: 6px; gap: 6px; overflow: hidden; user-select: none; }
     .mw-tsu { display: flex; align-items: center; min-width: 0; min-height: 0; }
     .mw-tsb { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 0 0 1px #4a4a4a; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; line-height: 11px; cursor: default; }
-    .mw-ts-op .mw-tsb { background: #c5565e; }
+    .mw-ts-op .mw-tsb { background: linear-gradient(var(--tsc, transparent), var(--tsc, transparent)), repeating-conic-gradient(#fff 0 25%, #c4c4c4 0 50%) 50% 50% / 10px 10px; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 1px #000; }
     .mw-tsb b { font-weight: 400; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
     .mw-tsb small { font-size: 10px; line-height: 11px; }
     .mw-tst { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; cursor: pointer; touch-action: none; --p: 0; }
@@ -12491,8 +12496,8 @@ void main(){
     .mw-ts-h1 .mw-tst, .mw-ts-h2 .mw-tst { height: 24px; margin-left: 8px; }
     .mw-ts-h1 .mw-tsr, .mw-ts-h2 .mw-tsr { top: 50%; height: 6px; margin-top: -3px; left: 9px; right: 9px; }
     .mw-ts-h1 .mw-tsh, .mw-ts-h2 .mw-tsh { top: 50%; left: calc(9px + var(--p) * (100% - 18px)); }
-    .mw-ts-op .mw-tsr { --cb: repeating-conic-gradient(#fff 0 25%, #c4c4c4 0 50%) 0 0 / 6px 6px; background: linear-gradient(to top, rgba(0,0,0,0), #000), var(--cb); }
-    .mw-ts-h1 .mw-ts-op .mw-tsr, .mw-ts-h2 .mw-ts-op .mw-tsr { background: linear-gradient(to right, rgba(0,0,0,0), #000), var(--cb); }
+    .mw-ts-op .mw-tsr { --cb: repeating-conic-gradient(#fff 0 25%, #c4c4c4 0 50%) 0 0 / 6px 6px; background: linear-gradient(to top, transparent, var(--tsco, #000)), var(--cb); }
+    .mw-ts-h1 .mw-ts-op .mw-tsr, .mw-ts-h2 .mw-ts-op .mw-tsr { background: linear-gradient(to right, transparent, var(--tsco, #000)), var(--cb); }
     .mw-ts-v1, .mw-ts-h2 { flex-direction: column; }
     .mw-ts-v2, .mw-ts-h1 { flex-direction: row; }
     .mw-ts-v1 .mw-tsu, .mw-ts-v2 .mw-tsu { flex: 1 1 0; flex-direction: column; }
@@ -12729,7 +12734,7 @@ void main(){
 
   // 광고 숨기기(Window 메뉴)가 켜져 있으면 브러시 목록 맨 위 유료 브러시 홍보 칸도 숨긴다 (화면 모양만, 새로고침 없이 바로)
   function adSync() {
-    let on = false; try { on = localStorage.getItem('magmaWand.adblock') === '1'; } catch { /* 무시 */ }
+    let on = true; try { on = localStorage.getItem('magmaWand.adblock') !== '0'; } catch { /* 무시 */ }
     document.documentElement.classList.toggle('mw-noads', on);
   }
   function ensureStyle() {
@@ -13636,7 +13641,7 @@ void main(){
     head(L('그리기', 'Drawing'));
     item(L('멈추면 도형으로 보정', 'Hold to snap shapes (QuickShape)'), qsOn(), () => { S.qsOn = !qsOn(); saveSettings(); });
     head(L('광고', 'Ads'));
-    { let adOn = false; try { adOn = localStorage.getItem('magmaWand.adblock') === '1'; } catch { /* 무시 */ }
+    { let adOn = true; try { adOn = localStorage.getItem('magmaWand.adblock') !== '0'; } catch { /* 무시 */ }
       item(L('광고 숨기기 (새로고침 후 적용)', 'Hide ads (applies after reload)'), adOn, () => {
         try { localStorage.setItem('magmaWand.adblock', adOn ? '0' : '1'); } catch { /* 무시 */ }
         adSync();
@@ -13935,6 +13940,13 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.57.0',
+      ko: ['★ Magma를 끄고(강제 종료 포함) 작업 표시줄 등으로 다시 켜면 Magma Extension이 안 붙던 문제를 고쳤어요. 이제 Magma Extension 없이 켜지면 바로 한 번 다시 열어서 붙여요',
+        '★ 광고 숨기기가 이제 기본으로 켜져 있어요. 다른 광고 차단 확장 없이 동작해요 (끄려면 Window 메뉴 → 광고 숨기기)',
+        '툴 슬라이더 창의 불투명도 동그라미가 지금 고른 색으로 바뀌고, 불투명도만큼 비쳐서 아래 격자가 보여요'],
+      en: ['★ Fixed Magma Extension missing when you close Magma (even force-close) and open it again from the taskbar etc. If Magma opens without it, it now reopens once right away with it',
+        '★ Hide ads is now on by default and works without any other ad blocker (to turn it off: Window menu → Hide ads)',
+        'The opacity circle in the Tool Sliders window now shows your current color, see-through by the opacity so the checkerboard shows'] },
     { v: '0.56.1',
       ko: ['광고 숨기기를 켜면 브러시 목록 맨 위의 유료 브러시 홍보 칸(예: Likewise …)도 숨겨요. 이 칸은 켜고 끄는 즉시 바뀌어요'],
       en: ['With Hide ads on, the paid brush promo at the top of the brush list (e.g. Likewise …) is hidden too. It changes right away when you switch it'] },

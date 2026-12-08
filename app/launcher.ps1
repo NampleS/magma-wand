@@ -255,7 +255,7 @@ function Get-Targets {
 
 # ---------------- 광고 숨기기 (adblock.js, 이 확장의 코드) ----------------
 # 예전에는 크롬에 설치된 'Better Magma' 확장의 코드를 빌려 썼다. 이제는 같은 방식으로 직접 만든 adblock.js를 쓴다(v0.56).
-# 켜고 끄기는 Magma 화면의 Window 메뉴 → '광고 숨기기'(localStorage magmaWand.adblock = '1'), 기본은 꺼짐.
+# 켜고 끄기는 Magma 화면의 Window 메뉴 → '광고 숨기기'(끄면 localStorage magmaWand.adblock = '0'), 기본은 켜짐.
 # 이 코드는 페이지가 시작되기 전에 들어가야 제대로 동작하므로, 화면(타깃)마다 연결을 열어 둔 채
 # '새 문서마다 실행' 스크립트로 등록한다. 연결을 닫으면 등록이 풀리므로 Magma가 켜져 있는 동안 유지한다.
 function Load-Adblock {
@@ -263,17 +263,6 @@ function Load-Adblock {
   if (-not (Test-Path $p)) { return $null }
   return [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8)
 }
-# 이 컴퓨터의 크롬·엣지에 Better Magma가 설치돼 있었는지 (예전 광고 숨기기 사용자 → 처음 한 번 켜 주기 위해서만 봄)
-function Test-HadBetterMagma {
-  foreach ($root in @((Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'), (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data'))) {
-    if (-not (Test-Path $root)) { continue }
-    foreach ($prof in (Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue)) {
-      if (Test-Path (Join-Path $prof.FullName 'Extensions\ddhihheflhonhdfohkbdfkdlcalkajbj')) { return $true }
-    }
-  }
-  return $false
-}
-$HadBM = $false
 $AdSrc = $null
 $Persist = @{}   # 타깃 id → 열어 둔 연결
 $StartedAt = $null; $Reloaded = @{}
@@ -281,9 +270,8 @@ function Ensure-StartScript($t) {
   if (-not $AdSrc) { return }
   $p = $Persist[$t.id]
   if ($p -and $p.ws.State -eq [Net.WebSockets.WebSocketState]::Open) { return }
-  # 켜져 있는지 확인. 예전에 Better Magma로 광고를 숨기던 컴퓨터는 처음 한 번만 '켜짐'으로 옮겨 준다(아직 고른 적 없을 때만)
-  $mig = if ($script:HadBM) { 'true' } else { 'false' }
-  $expr = "(function(){try{if($mig&&localStorage.getItem('magmaWand.adblock')===null)localStorage.setItem('magmaWand.adblock','1');return localStorage.getItem('magmaWand.adblock')==='1'}catch(e){return false}})()"
+  # 켜져 있는지 확인 (기본 켜짐, 사용자가 끈 경우만 '0')
+  $expr = "(function(){try{return localStorage.getItem('magmaWand.adblock')!=='0'}catch(e){return true}})()"
   $adOn = $false
   try { $r = Invoke-Cdp $t.webSocketDebuggerUrl @(@{ method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true } }) 3000; $adOn = ($r[0].result.result.value -eq $true) } catch { }
   $ws = New-Object System.Net.WebSockets.ClientWebSocket
@@ -398,6 +386,37 @@ function Stop-Magma {
 }
 function Test-Port { return $null -ne (Get-Targets) }
 
+# 방금(25초 안) 실행기 없이(포트 없이) 켜진 Magma가 있으면 그 본 프로세스를 돌려준다 (아직 그림을 그리기 전이라 다시 열어도 됨)
+function Get-FreshBareMagma {
+  $p = Get-Process -Name 'Magma' -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
+  if (-not $p) { return $null }
+  try { if (((Get-Date) - $p.StartTime).TotalSeconds -gt 25) { return $null } } catch { return $null }
+  $mm = Get-MagmaMain
+  if (-not $mm -or $mm.CommandLine -match 'remote-debugging-port') { return $null }
+  return $mm
+}
+# 지켜보기: Magma가 실행기 없이(작업 표시줄·시작 메뉴·자동 실행·Magma 업데이트 등) 켜지면, 켜진 직후에 실행기로 다시 연다.
+# 실행기가 돌고 있지 않을 때만(로그인 때, 또는 Magma를 끈 뒤) 한 개만 돈다. 2초마다 프로세스 이름만 보는 가벼운 확인.
+function Watch-Magma {
+  $wc = $false
+  $wm = New-Object Threading.Mutex($true, 'Local\MagmaWandWatcher', [ref]$wc)
+  if (-not $wc) { $wm.Dispose(); return }
+  Write-Log '지켜보기 시작'
+  try {
+    while ($true) {
+      Start-Sleep -Seconds 2
+      $vbs = Join-Path $Root 'run.vbs'
+      if (-not (Test-Path $vbs)) { break }   # 제거됨
+      if (Test-LauncherRunning) { continue }
+      if (-not (Get-FreshBareMagma)) { continue }
+      Write-Log 'Magma가 실행기 없이 켜짐 → 실행기로 다시 열기'
+      Stop-Magma
+      Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + $vbs + '"')
+      for ($i = 0; $i -lt 30 -and -not (Test-LauncherRunning); $i++) { Start-Sleep -Seconds 1 }
+    }
+  } finally { $wm.ReleaseMutex(); $wm.Dispose() }
+}
+
 # ================= 실행 =================
 $magma = Find-Magma
 
@@ -420,6 +439,7 @@ if ($Repair) {
       }
     }
   } catch { Write-Log "로그인 때 다시 열기 실패: $_" }
+  try { Watch-Magma } catch { Write-Log "지켜보기 멈춤: $_" }
   exit 0
 }
 
@@ -429,8 +449,10 @@ if (-not $magma) { Show-Info "Magma 앱을 찾지 못했어요.`nMagma를 설치
 $created = $false
 $mutex = New-Object Threading.Mutex($true, 'Local\MagmaWandLauncher', [ref]$created)
 if (-not $created) {
-  # 이미 실행기가 돌고 있음 → Magma 창만 앞으로
-  Start-Process -FilePath $magma
+  # 이미 실행기가 돌고 있음. Magma가 꺼져 있으면(실행기가 'Magma를 끈 뒤 2분 지켜보기' 중) 포트를 켠 채 연다
+  # → 돌고 있던 실행기가 이어받는다. (예전: 포트 없이 열어서 Magma Extension이 안 붙었음, 2026-12-09 친구 PC)
+  if (Test-Port) { Start-Process -FilePath $magma }   # 이미 연결돼 있음 → 창만 앞으로
+  elseif (-not (Test-MagmaRunning)) { Write-Log 'Magma 다시 열기(실행기 대기 중)'; Start-Process -FilePath $magma -ArgumentList @("--remote-debugging-port=$Port", '--remote-debugging-address=127.0.0.1') }
   exit 0
 }
 
@@ -454,7 +476,6 @@ try {
 
   Load-Wand
   try { $AdSrc = Load-Adblock } catch { $AdSrc = $null }
-  try { $HadBM = Test-HadBetterMagma; if ($HadBM) { Write-Log '예전 Better Magma 사용 → 광고 숨기기 기본 켜짐' } } catch { $HadBM = $false }
   $lastUpdate = Get-Date
   $misses = 0
   while ($true) {
@@ -469,14 +490,19 @@ try {
         for ($w = 0; $w -lt 120 -and -not $back; $w++) { Start-Sleep -Seconds 1; $back = Test-MagmaRunning }
         if (-not $back) { Write-Log 'Magma 종료 → 실행기 종료'; break }
         Start-Sleep -Seconds 4
+        Close-Persist; $StartedAt = Get-Date; $Reloaded = @{}   # 새 화면: 광고 숨기기 등록·첫 새로고침을 다시
         if (Test-Port) { $misses = 0; continue }   # 포트가 있으면(실행기를 거쳐 켜짐) 그대로 이어서
-        Write-Log 'Magma가 업데이트 등으로 실행기 없이 다시 켜짐'
+        Write-Log 'Magma가 실행기 없이 다시 켜짐'
         $magma = Find-Magma
         try { Repair-Shortcuts $magma } catch { Write-Log "바로가기 고치기 실패: $_" }
-        if (-not (Ask-YesNo "Magma가 업데이트로 다시 켜졌어요.`nMagma Extension을 쓰려면 Magma를 한 번 다시 열어야 해요. 지금 다시 열까요?")) { break }
+        # 방금 켜졌으면(아직 그리기 전) 묻지 않고 다시 연다. 한참 지났으면 물어본다
+        if (-not (Get-FreshBareMagma)) {
+          if (-not (Ask-YesNo "Magma가 Magma Extension 없이 다시 켜졌어요.`nMagma Extension을 쓰려면 Magma를 한 번 다시 열어야 해요. 지금 다시 열까요?")) { break }
+        }
         Stop-Magma
         Write-Log "Magma 다시 열기: $magma"
         Start-Process -FilePath $magma -ArgumentList $magmaArgs
+        $StartedAt = Get-Date
         for ($i = 0; $i -lt 60 -and -not (Test-Port); $i++) { Start-Sleep -Milliseconds 500 }
         if (-not (Test-Port)) { Write-Log 'Magma 원격 연결 실패'; break }
         $misses = 0; Load-Wand; continue
@@ -502,3 +528,5 @@ try {
   Close-Persist
   $mutex.ReleaseMutex(); $mutex.Dispose()
 }
+# Magma를 끈 뒤에도 조용히 지켜본다: 작업 표시줄 등으로 실행기 없이 다시 켜면 바로 Magma Extension과 함께 다시 연다
+try { Watch-Magma } catch { Write-Log "지켜보기 멈춤: $_" }

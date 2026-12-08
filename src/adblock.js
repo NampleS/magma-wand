@@ -4,13 +4,13 @@
 //  1) 광고 칸 크기를 묻는 함수가 0을 돌려주게 해서 화면 배치에 광고 자리가 생기지 않게 한다
 //  2) '광고 차단 감지' 값·경고·강제 조치가 동작하지 않게 한다
 //  3) 그래도 남은 광고 칸(editor-box 안의 낯선 칸)은 1초마다 찾아 그림판 뒤로 보낸다(z-index -1)
-// 그림·레이어·선택에는 손대지 않는다. Window 메뉴 → '광고 숨기기'로 켜고 끈다(기본은 꺼짐, 새로고침 후 적용).
+// 그림·레이어·선택에는 손대지 않는다. Window 메뉴 → '광고 숨기기'로 켜고 끈다(기본은 켜짐, 끄면 '0' 저장, 새로고침 후 적용).
 (function () {
   'use strict';
   if (window.__mwAdblock) return;
-  let on = false;
-  try { on = localStorage.getItem('magmaWand.adblock') === '1'; } catch (e) { /* 저장소를 못 읽으면 끔 */ }
-  window.__mwAdblock = { on, version: 1 };
+  let on = true;
+  try { on = localStorage.getItem('magmaWand.adblock') !== '0'; } catch (e) { /* 저장소를 못 읽으면 켬 */ }
+  window.__mwAdblock = { on, version: 2 };
   if (!on) return;
 
   // ---- 1) 광고 크기 = 0 ----
