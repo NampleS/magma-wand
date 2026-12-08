@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.54.0';
+  const VERSION = '0.55.0';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -11941,6 +11941,211 @@ void main(){
   }
   for (const t of ['pointerup', 'keyup', 'change']) on(window, t, () => { if (CH.grid && CH.grid.isConnected) setTimeout(chSync, 60); }, true); // 색을 바꾸면 테두리도
   cleanups.push(() => { CH.menu?.remove(); CH.el?.remove(); CH.el = CH.grid = CH.nums = null; });
+
+  // ---------- 툴 슬라이더 (클립 스튜디오 Tool Sliders) ----------
+  // 브러시 크기·불투명도를 슬라이더로. 한 창이 크기에 따라 배치만 바뀐다:
+  //  세로로 길쭉 → 한 줄(크기 위·불투명도 아래) / 넓어지면 두 줄 나란히 / 가로가 길면 가로 두 줄 / 아주 길면 한 줄에 둘 / 아주 작으면 숫자만(올리면 옆 작은 창에 슬라이더).
+  // 숫자에 마우스를 올리면 옆에 작은 창(크기 +1·+0.1·−0.1·−1, 불투명도 +10·+1·−1·−10). 크기를 바꾸는 동안 그림판 가운데에 크기 원.
+  // 크기 슬라이더는 '브러시 크기' 창 목록(BSZ_LIST) 칸을 같은 간격으로 놓아, 작을수록 촘촘하다. 브러시·펜(연필)·확장 고급 브러시가 아니면 숫자·손잡이를 숨김.
+  const TS = { el: null, units: {}, mode: '', ro: null, sub: null, subK: '', subHideT: 0, drag: null, pend: {}, raf: 0, ring: null, ringT: 0, int: 0, rep: 0 };
+  function tsKind() {
+    if (S.active) return S.tool === 'brush' ? 'adv' : null; // 브러시 파일은 첫 획 때 불러오므로 S.advSize로 본다
+    const t = currentTool();
+    return t === 'faPaintBrush' || t === 'faPencil' ? 'brush' : null;
+  }
+  const tsMax = (kind) => (kind === 'adv' ? 1000 : 500);
+  const tsMin = (kind) => (kind === 'adv' ? 0.5 : 1);
+  // Magma 브러시는 10 아래에서만 소수 한 자리를 받고 1보다 작게는 안 된다(실측: 33.5→33, 9.7→9.7, 0.5→1). 고급 브러시는 100 아래 소수 한 자리
+  const tsDec = (v, kind) => (kind === 'adv' ? v < 100 : v < 10);
+  const tsRoundSize = (v, kind) => Math.min(tsMax(kind), Math.max(tsMin(kind), tsDec(v, kind) ? Math.round(v * 10) / 10 : Math.round(v)));
+  function tsSizeList(kind) { const lo = tsMin(kind), m = tsMax(kind), l = [lo, ...BSZ_LIST.filter((v) => v > lo && v < m)]; l.push(m); return l; }
+  // 슬라이더 위치(0~1) ↔ 크기: 목록 칸을 같은 간격으로 (작은 크기일수록 촘촘)
+  function tsSizeAt(t, kind) {
+    const l = tsSizeList(kind), x = Math.max(0, Math.min(1, t)) * (l.length - 1), i = Math.min(l.length - 2, Math.floor(x));
+    return tsRoundSize(l[i] + (l[i + 1] - l[i]) * (x - i), kind);
+  }
+  function tsSizePos(v, kind) {
+    const l = tsSizeList(kind);
+    if (v <= l[0]) return 0;
+    for (let i = 0; i < l.length - 1; i++) if (v <= l[i + 1]) return (i + (v - l[i]) / (l[i + 1] - l[i])) / (l.length - 1);
+    return 1;
+  }
+  function tsGet(k, kind) {
+    if (!kind) return null;
+    if (TS.pend[k] != null) return TS.pend[k];
+    if (k === 'size') return kind === 'adv' ? (S.advSize > 0 ? S.advSize : ADV.brush?.size ?? null) : getBrushSize();
+    if (kind === 'adv') return S.advOpacity == null ? 100 : S.advOpacity;
+    const v = parseFloat(rowOf('Opacity')?.querySelector('editable-number')?.textContent.trim());
+    return Number.isFinite(v) ? v : null;
+  }
+  // 값 넣기: 바로 화면에 보이고, Magma 칸에는 한 프레임에 한 번만(끄는 동안 마지막 값)
+  function tsSet(k, v) {
+    const kind = tsKind();
+    if (!kind) return;
+    v = k === 'size' ? tsRoundSize(v, kind) : Math.min(100, Math.max(1, Math.round(v)));
+    TS.pend[k] = v; tsPaint();
+    if (k === 'size') tsRing(v, kind);
+    if (!TS.raf) TS.raf = requestAnimationFrame(tsFlush);
+  }
+  function tsFlush() {
+    TS.raf = 0;
+    const kind = tsKind();
+    for (const k of ['size', 'op']) {
+      const v = TS.pend[k];
+      if (v == null) continue;
+      if (!kind) { TS.pend[k] = null; continue; }
+      if (kind === 'adv') {
+        if (k === 'size') { if (ADV.brush) ADV.brush.size = v; S.advSize = v; advSaveSoon(); } else { S.advOpacity = v; saveSettings(); }
+        rowsEl?.__mwSync?.(); TS.pend[k] = null;
+      } else {
+        const row = k === 'size' ? sizeRow() : rowOf('Opacity');
+        if (row) { rowNumberNow(row, v); if (k === 'size') { BSZ.pending = null; BSZ.lastSize = v; } }
+        if (!TS.drag) TS.pend[k] = null; // 끄는 동안은 화면 값 유지(Magma 칸이 따라오는 사이 손잡이가 튀지 않게)
+      }
+    }
+    if (kind === 'brush') aaNow();
+    bszSync();
+  }
+  // 크기 미리보기: 그림판에 보이는 곳 가운데에 지금 크기의 원
+  function tsRing(v, kind) {
+    const c = getCanvas();
+    if (!c) return;
+    if (!TS.ring) { TS.ring = document.createElement('div'); TS.ring.className = 'mw-size-ring mw-el'; }
+    if (!TS.ring.isConnected) document.body.appendChild(TS.ring);
+    const V = navVisible(c), cx = (V.L + V.Rr) / 2, cy = (V.T + V.B) / 2, r = Math.max(1, (v * (viewZoom() || 1)) / 2);
+    Object.assign(TS.ring.style, { display: 'block', left: cx - r + 'px', top: cy - r + 'px', width: 2 * r + 'px', height: 2 * r + 'px' });
+    clearTimeout(TS.ringT);
+    if (!TS.drag) TS.ringT = setTimeout(() => { if (TS.ring && !TS.drag) TS.ring.style.display = 'none'; }, 700);
+  }
+  function tsUnit(k) {
+    const u = document.createElement('div'); u.className = 'mw-tsu mw-ts-' + k; u.dataset.k = k;
+    const b = document.createElement('div'); b.className = 'mw-tsb mw-noi18n';
+    const n = document.createElement('b'), un = document.createElement('small'); un.textContent = k === 'size' ? 'px' : '%'; // lang-ok: 확장 내부 키(size/op) 비교, Magma 글자 아님
+    b.append(n, un);
+    u.append(b, tsTrack(k));
+    b.addEventListener('pointerenter', () => tsSubShow(k, b));
+    b.addEventListener('pointerleave', tsSubHideSoon);
+    return u;
+  }
+  function tsTrack(k) {
+    const t = document.createElement('div'); t.className = 'mw-tst'; t.dataset.k = k;
+    const r = document.createElement('div'); r.className = 'mw-tsr';
+    const h = document.createElement('i'); h.className = 'mw-tsh';
+    t.append(r, h);
+    t.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !tsKind()) return;
+      e.preventDefault(); e.stopPropagation();
+      try { t.setPointerCapture(e.pointerId); } catch { /* 무시 */ }
+      TS.drag = { k, t, pid: e.pointerId }; tsDragAt(e);
+    });
+    t.addEventListener('pointermove', (e) => { if (TS.drag && TS.drag.t === t && e.pointerId === TS.drag.pid) tsDragAt(e); });
+    const end = (e) => {
+      if (!TS.drag || TS.drag.t !== t) return;
+      TS.drag = null;
+      if (k === 'size' && TS.ring) TS.ringT = setTimeout(() => { if (TS.ring) TS.ring.style.display = 'none'; }, 400);
+      setTimeout(() => { TS.pend[k] = null; tsPaint(); }, 250); // Magma 칸이 따라온 뒤 실제 값으로
+      tsSubHideSoon();
+    };
+    t.addEventListener('pointerup', end); t.addEventListener('pointercancel', end);
+    return t;
+  }
+  function tsDragAt(e) {
+    const { k, t } = TS.drag, R = t.getBoundingClientRect(), vert = R.height > R.width;
+    const pos = vert ? 1 - (e.clientY - R.top) / (R.height || 1) : (e.clientX - R.left) / (R.width || 1), p = Math.max(0, Math.min(1, pos));
+    const kind = tsKind();
+    if (!kind) return;
+    tsSet(k, k === 'size' ? tsSizeAt(p, kind) : 1 + p * 99);
+  }
+  // 손잡이·숫자를 지금 값으로
+  function tsPaint() {
+    const kind = tsKind();
+    for (const root of [TS.el, TS.sub]) {
+      if (!root) continue;
+      for (const k of ['size', 'op']) {
+        const v = tsGet(k, kind), on = kind && v != null;
+        for (const n of root.querySelectorAll('.mw-ts-' + k + ' .mw-tsb b, .mw-tsb.mw-ts-' + k + ' b')) n.textContent = on ? (k === 'size' ? (tsDec(v, kind) ? v.toFixed(1) : String(Math.round(v))) : String(Math.round(v))) : ''; // lang-ok: 확장 내부 키(size/op) 비교, Magma 글자 아님
+        for (const n of root.querySelectorAll('.mw-ts-' + k + ' .mw-tsb small')) n.style.visibility = on ? '' : 'hidden';
+        for (const tr of root.querySelectorAll('.mw-tst[data-k="' + k + '"]')) {
+          const h = tr.querySelector('.mw-tsh'), p = on ? (k === 'size' ? tsSizePos(v, kind) : (v - 1) / 99) : 0;
+          h.style.display = on ? '' : 'none';
+          tr.style.setProperty('--p', String(Math.max(0, Math.min(1, p))));
+        }
+      }
+    }
+  }
+  // 창 크기에 따라 배치: v1 세로 한 줄 · v2 세로 두 줄 · h2 가로 두 줄 · h1 가로 한 줄 · c 숫자만
+  function tsLayout() {
+    const el = TS.el;
+    if (!el || !el.isConnected) return;
+    const w = el.clientWidth, h = el.clientHeight;
+    let m;
+    if (w >= h) m = h >= 78 && w >= 150 ? 'h2' : w >= 260 ? 'h1' : 'c';
+    else m = w >= 100 && h >= 120 ? 'v2' : h >= 180 ? 'v1' : 'c';
+    el.classList.toggle('mw-ts-crow', m === 'c' && w > h);
+    if (m !== TS.mode) { el.classList.remove('mw-ts-' + TS.mode); el.classList.add('mw-ts-' + m); TS.mode = m; tsSubHide(); }
+  }
+  function tsEl() {
+    if (TS.el) return TS.el;
+    const el = document.createElement('div'); el.className = 'mw-ts mw-el';
+    TS.units = { size: tsUnit('size'), op: tsUnit('op') };
+    el.append(TS.units.size, TS.units.op);
+    el.addEventListener('pointerdown', (e) => { if (!e.target.closest('.mw-tst')) e.preventDefault(); }); // 그림판의 키보드 입력을 뺏지 않게
+    TS.el = el; TS.mode = '';
+    TS.ro = new ResizeObserver(() => tsLayout()); TS.ro.observe(el);
+    clearInterval(TS.int);
+    TS.int = setInterval(() => { if (TS.el && TS.el.isConnected) { if (!TS.mode) tsLayout(); if (!TS.drag) tsPaint(); } }, 250); // 도구·값이 바뀌면 따라감 (화면 읽기만)
+    tsPaint();
+    return el;
+  }
+  // ---- 옆 작은 창: 단계 단추 (작을 땐 슬라이더도) ----
+  function tsSubShow(k, badge) {
+    clearTimeout(TS.subHideT);
+    if (TS.drag || (TS.sub && TS.subK === k)) return; // 끄는 중에는 바꾸지 않음
+    tsSubHide();
+    const s = document.createElement('div'); s.className = 'mw-tssub mw-el mw-ts-' + k; TS.sub = s; TS.subK = k;
+    if (TS.mode === 'c') s.appendChild(tsTrack(k));
+    const col = document.createElement('div'); col.className = 'mw-tssteps';
+    const steps = k === 'size' ? [1, 0.1, -0.1, -1] : [10, 1, -1, -10];
+    const ICON = { up2: 'M3 7l4-4 4 4M3 11l4-4 4 4', up: 'M3 9l4-4 4 4', dn: 'M3 5l4 4 4-4', dn2: 'M3 3l4 4 4-4M3 7l4 4 4-4' };
+    steps.forEach((d, i) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'mw-tsbtn';
+      b.innerHTML = `<svg viewBox="0 0 14 14" width="14" height="14"><path d="${ICON[['up2', 'up', 'dn', 'dn2'][i]]}" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`;
+      b.title = (d > 0 ? '+' : '') + d + (k === 'size' ? ' px' : ' %'); // lang-ok: 확장 내부 키(size/op) 비교, Magma 글자 아님
+      const bump = () => {
+        const kind = tsKind(), v = tsGet(k, kind);
+        if (v == null) return;
+        // 크기 0.1 단계: 소수를 받지 못하는 크기(Magma 브러시 10 이상)에서는 1씩
+        const dd = k === 'size' && Math.abs(d) < 1 && !tsDec(d > 0 ? v : v - 0.05, kind) ? Math.sign(d) : d;
+        tsSet(k, v + dd);
+      };
+      b.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); bump();
+        clearTimeout(TS.rep); const again = (ms) => { TS.rep = setTimeout(() => { bump(); again(70); }, ms); }; again(420); // 누르고 있으면 계속
+      });
+      const stop = () => { clearTimeout(TS.rep); TS.rep = 0; };
+      b.addEventListener('pointerup', stop); b.addEventListener('pointerleave', stop); b.addEventListener('pointercancel', stop);
+      col.appendChild(b);
+    });
+    s.appendChild(col);
+    s.addEventListener('pointerenter', () => clearTimeout(TS.subHideT));
+    s.addEventListener('pointerleave', tsSubHideSoon);
+    s.addEventListener('pointerdown', (e) => { if (!e.target.closest('.mw-tst')) e.preventDefault(); });
+    document.body.appendChild(s);
+    // 창 바깥 오른쪽(자리가 없으면 왼쪽), 숫자 높이에 맞춰
+    const W = (TS.el.closest('.mx-frame') || TS.el).getBoundingClientRect(), B = badge.getBoundingClientRect(), sr = s.getBoundingClientRect();
+    let x = W.right + 2, y = B.top - 4;
+    if (x + sr.width > innerWidth - 4) x = W.left - sr.width - 2;
+    if (x < 4) { // 창이 화면 가로를 다 차지하면 창 아래(안 되면 위)에, 배지 줄에 맞춰
+      x = Math.max(4, Math.min(innerWidth - sr.width - 4, B.left));
+      y = W.bottom + 2 + sr.height <= innerHeight - 4 ? W.bottom + 2 : W.top - sr.height - 2;
+    }
+    y = Math.max(4, Math.min(innerHeight - sr.height - 4, y));
+    Object.assign(s.style, { left: Math.round(x) + 'px', top: Math.round(y) + 'px' });
+    tsPaint();
+  }
+  function tsSubHideSoon() { clearTimeout(TS.subHideT); TS.subHideT = setTimeout(() => { if (!TS.drag) tsSubHide(); }, 300); }
+  function tsSubHide() { clearTimeout(TS.subHideT); clearTimeout(TS.rep); TS.sub?.remove(); TS.sub = null; TS.subK = ''; }
+  cleanups.push(() => { clearInterval(TS.int); cancelAnimationFrame(TS.raf); TS.ro?.disconnect(); tsSubHide(); TS.ring?.remove(); TS.el?.remove(); TS.el = TS.ring = null; });
   // 따로 된 창(패널)에 넣는 레이어 속성: 고른 레이어가 바뀌면 다시 만든다
   const LPD = { el: null, uid: undefined };
   function lpDockEl() {
@@ -12270,6 +12475,37 @@ void main(){
     .mw-chb span { display: inline-flex; align-items: center; gap: 4px; min-width: 34px; }
     .mw-chb i { width: 8px; height: 8px; display: inline-block; flex: 0 0 auto; }
     .mw-chb b { font-weight: 400; font-variant-numeric: tabular-nums; }
+    .mw-ts { position: absolute; inset: 0; display: flex; box-sizing: border-box; padding: 6px; gap: 6px; overflow: hidden; user-select: none; }
+    .mw-tsu { display: flex; align-items: center; min-width: 0; min-height: 0; }
+    .mw-tsb { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 0 0 1px #4a4a4a; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; line-height: 11px; cursor: default; }
+    .mw-ts-op .mw-tsb { background: #c5565e; }
+    .mw-tsb b { font-weight: 400; font-variant-numeric: tabular-nums; letter-spacing: -.3px; }
+    .mw-tsb small { font-size: 10px; line-height: 11px; }
+    .mw-tst { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; cursor: pointer; touch-action: none; --p: 0; }
+    .mw-tsr { position: absolute; border-radius: 3px; background: #a8a8a8; }
+    .mw-tsh { position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #c8c8c8; box-shadow: 0 1px 2px rgba(0,0,0,.55); transform: translate(-50%, -50%); pointer-events: none; }
+    .mw-ts-v1 .mw-tst, .mw-ts-v2 .mw-tst, .mw-tssub .mw-tst { width: 24px; align-self: center; }
+    .mw-ts-v1 .mw-tst, .mw-ts-v2 .mw-tst { margin-top: 6px; }
+    .mw-ts-v1 .mw-tsr, .mw-ts-v2 .mw-tsr, .mw-tssub .mw-tsr { left: 50%; width: 6px; margin-left: -3px; top: 9px; bottom: 9px; }
+    .mw-ts-v1 .mw-tsh, .mw-ts-v2 .mw-tsh, .mw-tssub .mw-tsh { left: 50%; top: calc(9px + (1 - var(--p)) * (100% - 18px)); }
+    .mw-ts-h1 .mw-tst, .mw-ts-h2 .mw-tst { height: 24px; margin-left: 8px; }
+    .mw-ts-h1 .mw-tsr, .mw-ts-h2 .mw-tsr { top: 50%; height: 6px; margin-top: -3px; left: 9px; right: 9px; }
+    .mw-ts-h1 .mw-tsh, .mw-ts-h2 .mw-tsh { top: 50%; left: calc(9px + var(--p) * (100% - 18px)); }
+    .mw-ts-op .mw-tsr { --cb: repeating-conic-gradient(#fff 0 25%, #c4c4c4 0 50%) 0 0 / 6px 6px; background: linear-gradient(to top, rgba(0,0,0,0), #000), var(--cb); }
+    .mw-ts-h1 .mw-ts-op .mw-tsr, .mw-ts-h2 .mw-ts-op .mw-tsr { background: linear-gradient(to right, rgba(0,0,0,0), #000), var(--cb); }
+    .mw-ts-v1, .mw-ts-h2 { flex-direction: column; }
+    .mw-ts-v2, .mw-ts-h1 { flex-direction: row; }
+    .mw-ts-v1 .mw-tsu, .mw-ts-v2 .mw-tsu { flex: 1 1 0; flex-direction: column; }
+    .mw-ts-h1 .mw-tsu, .mw-ts-h2 .mw-tsu { flex: 1 1 0; flex-direction: row; }
+    .mw-ts-h1 { gap: 14px; }
+    .mw-ts-c { flex-direction: column; align-items: center; }
+    .mw-ts-c.mw-ts-crow { flex-direction: row; }
+    .mw-ts-c .mw-tst { display: none; }
+    .mw-tssub { position: fixed; z-index: 100001; display: flex; gap: 2px; padding: 6px 3px; background: #3b3b3b; border: 1px solid #222; box-shadow: 0 2px 8px rgba(0,0,0,.5); box-sizing: border-box; }
+    .mw-tssub .mw-tst { flex: 0 0 auto; height: 150px; margin: 0 4px; }
+    .mw-tssteps { display: flex; flex-direction: column; justify-content: space-around; gap: 2px; }
+    .mw-tsbtn { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 2px; background: transparent; color: #c8c8c8; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+    .mw-tsbtn:hover { background: #4b4b4b; color: #fff; }
     .mw-lp-cap { display: flex; align-items: center; gap: 6px; margin: 4px 0 5px; font-size: 11px; color: #a3a5ad; }
     .mw-lp-cap::after { content: ''; flex: 1; height: 1px; background: rgba(255,255,255,.14); }
     .mw-lp-fxbox { display: flex; justify-content: flex-end; gap: 2px; padding: 3px; margin: 0 0 6px; border: 1px solid rgba(255,255,255,.12); border-radius: 3px; background: rgba(0,0,0,.18); }
@@ -12831,6 +13067,7 @@ void main(){
     { id: 'lprops', title: '레이어 속성', en: 'Layer Properties', sel: [], kind: 'fill', make: () => lpDockEl() },
     { id: 'navi', title: '네비게이터', en: 'Navigator', sel: [], kind: 'fill', make: () => navEl() }, // 클립 스튜디오 네비게이터 (처음엔 숨김) // 클립 스튜디오처럼 따로 된 창 (처음엔 레이어 창 바로 위)
     { id: 'chist', title: '컬러 히스토리', en: 'Color History', sel: [], kind: 'fill', make: () => chEl() }, // 클립 스튜디오 컬러 히스토리 (처음엔 숨김)
+    { id: 'tslide', title: '툴 슬라이더', en: 'Tool Sliders', sel: [], kind: 'fill', make: () => tsEl() }, // 클립 스튜디오 Tool Sliders (처음엔 숨김)
     { id: 'layers', title: '레이어', en: 'Layers', sel: ['.editor-right editor-layers'], kind: 'fill', origin: '.container3' },
   ];
   const dkTitle = (p) => (p ? (LANG_EN() ? p.en || p.title : p.title) : '');
@@ -12995,7 +13232,7 @@ void main(){
   function dkEnsureAll() {
     const have = new Set([...dkAllGroups().flatMap((g) => g.t), ...(DK.lay.h || [])]);
     let k = 0;
-    for (const id of ['lprops', 'navi', 'chist']) if (!have.has(id)) { DK.lay.h = DK.lay.h || []; DK.lay.h.push(id); have.add(id); } // 레이어 속성 창은 처음엔 숨김 (열면 레이어 창 위에)
+    for (const id of ['lprops', 'navi', 'chist', 'tslide']) if (!have.has(id)) { DK.lay.h = DK.lay.h || []; DK.lay.h.push(id); have.add(id); } // 레이어 속성 창은 처음엔 숨김 (열면 레이어 창 위에)
     for (const p of DOCK_PANELS) if (!have.has(p.id) && dkHasContent(p.id)) { DK.lay.fl.push({ g: { k: 'g', id: dkUid(), t: [p.id], a: p.id }, x: 120 + 30 * k, y: 80 + 30 * k, w: 260, h: 260 }); k++; }
   }
   // ---- 그리기 ----
@@ -13641,6 +13878,17 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.55.0',
+      ko: ['★ 클립 스튜디오 같은 툴 슬라이더 창이 생겼어요 (Window 메뉴 → 툴 슬라이더로 켜기). 브러시 두께와 불투명도를 슬라이더로 바꿔요',
+        '창 크기에 따라 모양이 바뀌어요: 좁고 길면 한 줄, 넓히면 두 줄, 가로로 길면 가로 슬라이더, 아주 작으면 동그라미만',
+        '동그라미에 마우스를 올리면 옆에 ▲▲ +1 / ▲ +0.1 / ▼ -0.1 / ▼▼ -1 단추가 나와요 (불투명도는 10·1씩, 꾹 누르면 계속)',
+        '두께 슬라이더는 작은 크기일수록 촘촘하게 움직이고, 바꾸는 동안 그림판 가운데에 크기 미리보기 원이 보여요',
+        '브러시·연필·고급 브러시가 아닐 때는 숫자와 손잡이가 숨어요 (Magma 브러시는 10 이상이면 정수만 돼서 0.1 단추가 1씩 움직여요)'],
+      en: ['★ New Tool Sliders window like Clip Studio (turn it on from Window menu → Tool Sliders). Change brush size and opacity with sliders',
+        'Its shape follows the window size: one column when narrow and tall, two when wider, horizontal sliders when wide, just circles when tiny',
+        'Hover a circle to get ▲▲ +1 / ▲ +0.1 / ▼ -0.1 / ▼▼ -1 buttons next to it (opacity moves by 10 and 1, hold to repeat)',
+        'The size slider moves in finer steps at small sizes, and a size preview circle shows in the middle of the canvas while you change it',
+        'The numbers and handles hide when the tool is not brush, pencil or advanced brush (Magma brushes only take whole numbers from 10 up, so the 0.1 button moves by 1 there)'] },
     { v: '0.54.0',
       ko: ['★ 클립 스튜디오 같은 컬러 히스토리 창이 생겼어요 (Window 메뉴 → 컬러 히스토리로 켜기)',
         '색을 고르기만 해서는 안 남고, 그 색으로 한 획이라도 칠해야 왼쪽 위부터 남아요. 칸을 누르면 그 색을 골라요',
