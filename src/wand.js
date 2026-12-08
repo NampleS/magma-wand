@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.56.0';
+  const VERSION = '0.56.1';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -12638,6 +12638,7 @@ void main(){
     .mx-hold { display: none !important; }
     .mx-frame { position: absolute; pointer-events: auto; display: flex; flex-direction: column; box-sizing: border-box; isolation: isolate;
       background: var(--mx-bg, rgb(35,35,35)); }
+    html.mw-noads editor-properties-presets-list marketplace-item-banner { display: none !important; }
     .mx-frame.mx-float { box-shadow: 0 6px 22px rgba(0,0,0,.55); outline: 1px solid rgba(255,255,255,.1); outline-offset: -1px; }
     .mx-rs { position: absolute; z-index: 4; display: none; background: transparent; transition: background .12s; }
     .mx-rs:hover { background: rgba(77,140,255,.6); }
@@ -12726,7 +12727,13 @@ void main(){
     ? '문지르기: 선택(선택이 있으면 추가) · Alt: 빼기 · [ ]: 브러시 크기'
     : S.action === 'fill' ? '클릭한 영역을 지금 색으로 채워요' : '클릭: 선택 · Shift: 추가 · Alt: 빼기';
 
+  // 광고 숨기기(Window 메뉴)가 켜져 있으면 브러시 목록 맨 위 유료 브러시 홍보 칸도 숨긴다 (화면 모양만, 새로고침 없이 바로)
+  function adSync() {
+    let on = false; try { on = localStorage.getItem('magmaWand.adblock') === '1'; } catch { /* 무시 */ }
+    document.documentElement.classList.toggle('mw-noads', on);
+  }
   function ensureStyle() {
+    adSync();
     if (styleEl && styleEl.isConnected) return;
     styleEl = document.createElement('style');
     styleEl.textContent = CSS;
@@ -13632,6 +13639,7 @@ void main(){
     { let adOn = false; try { adOn = localStorage.getItem('magmaWand.adblock') === '1'; } catch { /* 무시 */ }
       item(L('광고 숨기기 (새로고침 후 적용)', 'Hide ads (applies after reload)'), adOn, () => {
         try { localStorage.setItem('magmaWand.adblock', adOn ? '0' : '1'); } catch { /* 무시 */ }
+        adSync();
         const live = !!window.__mwAdblock;
         toast(!live && !adOn ? L('광고 숨기기를 켰어요. Magma Extension을 새로 받은 뒤(크롬은 크롬을 다시 켠 뒤) 새로고침하면 적용돼요', 'Hide ads is on. Reload after Magma Extension updates (in Chrome, after restarting Chrome)')
           : adOn ? L('광고 숨기기를 껐어요. 새로고침(F5)하면 광고가 다시 보여요', 'Hide ads is off. Reload (F5) to show ads again')
@@ -13927,6 +13935,9 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.56.1',
+      ko: ['광고 숨기기를 켜면 브러시 목록 맨 위의 유료 브러시 홍보 칸(예: Likewise …)도 숨겨요. 이 칸은 켜고 끄는 즉시 바뀌어요'],
+      en: ['With Hide ads on, the paid brush promo at the top of the brush list (e.g. Likewise …) is hidden too. It changes right away when you switch it'] },
     { v: '0.56.0',
       ko: ['★ 창 붙이기: 오른쪽·왼쪽 벽에 붙은 줄(컬럼) 옆에 새 줄을 만들 수 있어요. 창을 끌어 그 줄의 안쪽 가장자리 바로 위에 놓으면 줄 전체 높이로 새 줄이 생겨요 (위·아래 줄도 같아요)',
         '★ 광고 숨기기가 Magma Extension에 들어왔어요 (Window 메뉴 → 광고 숨기기). 이제 Better Magma 확장이 없어도 돼요. 예전에 Better Magma를 쓰던 컴퓨터는 저절로 켜져요',
