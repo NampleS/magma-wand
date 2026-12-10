@@ -88,6 +88,7 @@ for (const f of ['launcher.ps1', 'boot.ps1', 'run.vbs', 'install.ps1', 'uninstal
   fs.copyFileSync(p('app', f), path.join(DIST, f));
 }
 fs.copyFileSync(p('app', 'MagmaWand-Setup.cmd'), path.join(DIST, 'MagmaExtension-Setup.cmd')); // 새 이름 설치 파일 (예전 링크도 계속 동작)
+fs.copyFileSync(p('app', 'MagmaExtension-Remove.cmd'), path.join(DIST, 'MagmaExtension-Remove.cmd')); // 지우기(폴더가 이미 없어도 남은 연결까지 정리)
 const zip = path.join(DIST, 'magma-wand-chrome.zip');
 execFileSync('powershell.exe', ['-NoProfile', '-Command',
   `Compress-Archive -Path '${p('extension')}\\*' -DestinationPath '${zip}' -Force`], { stdio: 'inherit' });

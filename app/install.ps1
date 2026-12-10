@@ -77,7 +77,7 @@ try {
     if (Test-Path $oldStartup) { Remove-Item $oldStartup -Force }
     $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Magma Extension (업데이트 확인).lnk'
     $s = $shell.CreateShortcut($startup)
-    $s.TargetPath = $wscript; $s.Arguments = '"' + $vbs + '" /repair'; $s.WorkingDirectory = $Root
+    $s.TargetPath = $wscript; $s.Arguments = '//B //NoLogo "' + $vbs + '" /repair'; $s.WorkingDirectory = $Root   # //B: 폴더가 지워져도 오류 창 없음
     $s.Save()
 
     # 앱 목록(설정 > 앱)에 제거 항목 등록
@@ -93,6 +93,10 @@ try {
     Set-ItemProperty $key NoRepair 1 -Type DWord
     if ($magma) { Set-ItemProperty $key DisplayIcon "$magma,0" }
 
+    if (-not $magma) {
+      # 앱 없이 웹에서만 쓰는 경우: 예전에 앱과 이어 둔 바로가기·자동 실행이 남아 있으면 정리 (웹 확장은 그대로)
+      try { & (Join-Path $Root 'uninstall.ps1') -AppOnly -Quiet -Root $Root } catch { }
+    }
     if ($magma) {
       # Magma 바로가기(바탕화면·시작 메뉴·작업 표시줄)를 Magma Extension 경유로 연결
       & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Cache 'launcher.ps1') -Repair
@@ -102,7 +106,7 @@ try {
         Where-Object { $shell.CreateShortcut($_.FullName).Arguments -like "*$vbs*" }
       if (-not $linked) {
         $s = $shell.CreateShortcut((Join-Path $progs 'Magma (Extension).lnk'))
-        $s.TargetPath = $wscript; $s.Arguments = '"' + $vbs + '"'; $s.IconLocation = "$magma,0"
+        $s.TargetPath = $wscript; $s.Arguments = '//B //NoLogo "' + $vbs + '"'; $s.IconLocation = "$magma,0"
         $s.WorkingDirectory = Split-Path $magma -Parent
         $s.Save()
       }

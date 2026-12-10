@@ -30,6 +30,8 @@ function Get-Config {
 }
 $Cfg = Get-Config
 $Port = [int]$Cfg.port
+# run.vbs를 부르는 인자: //B = 조용히(run.vbs가 없어져도 오류 창을 띄우지 않음)
+$VbsArgs = '//B //NoLogo "' + (Join-Path $Root 'run.vbs') + '"'
 
 # ---------------- Magma 찾기 ----------------
 function Find-Magma {
@@ -44,6 +46,28 @@ function Find-Magma {
   }
   foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
   return $null
+}
+
+# Magma 앱이 지워졌는지: 실행 파일도, 앱 목록(제거 정보)도 없을 때만 (업데이트로 잠깐 파일이 바뀌는 때와 구별)
+function Test-MagmaGone {
+  if (Find-Magma) { return $false }
+  foreach ($hive in @('HKCU:', 'HKLM:')) {
+    foreach ($k in Get-ChildItem "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue) {
+      $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+      if ($p.DisplayName -like 'Magma*' -and $p.DisplayName -ne 'Magma Extension') { return $false }
+    }
+  }
+  return $true
+}
+# Magma 앱만 지웠으면(웹에서만 쓰는 사람) 앱 바로가기·자동 실행 연결만 정리한다.
+# 웹(크롬) 확장 폴더와 로그인 때 업데이트 확인은 그대로 둔다 → 웹에서는 계속 쓸 수 있다.
+function Unlink-App {
+  # 실행기와 같은 업데이트로 받은 cache 쪽을 먼저 쓴다. '앱 연결만' 기능이 없는 예전 파일이면(전부 지워 버리므로) 부르지 않는다
+  $un = @((Join-Path $Cache 'uninstall.ps1'), (Join-Path $Root 'uninstall.ps1')) |
+    Where-Object { (Test-Path $_) -and (Select-String -Path $_ -Pattern 'AppOnly' -SimpleMatch -Quiet) } | Select-Object -First 1
+  if (-not $un) { Write-Log '앱 연결 정리 건너뜀: 새 제거 도구 없음'; return }
+  Write-Log 'Magma 앱이 지워짐 → 앱 바로가기·자동 실행 연결만 정리 (웹 확장은 유지)'
+  try { & $un -AppOnly -Quiet -Root $Root } catch { Write-Log "앱 연결 정리 실패: $_" }
 }
 
 # ---------------- 바로가기 고치기 ----------------
@@ -76,8 +100,9 @@ function Repair-Shortcuts($magmaExe) {
         $s = $shell.CreateShortcut($lnk.FullName)
         $isMagma = $s.TargetPath -and ([IO.Path]::GetFileName($s.TargetPath) -ieq 'Magma.exe')
         # 다른(옛) 설치 위치의 마법봉을 가리키는 바로가기도 지금 위치로 다시 연결
+        # (예전 형식 = //B 없이 run.vbs → run.vbs가 없어지면 '스크립트 파일을 찾을 수 없음' 창이 떴음)
         $isStale = $s.TargetPath -and ([IO.Path]::GetFileName($s.TargetPath) -ieq 'wscript.exe') -and
-          ($s.Arguments -like '*run.vbs*') -and ($s.Arguments -ne ('"' + $vbs + '"')) -and ($s.IconLocation -like '*Magma.exe*')
+          ($s.Arguments -like '*run.vbs*') -and ($s.Arguments -ne $VbsArgs) -and ($s.IconLocation -like '*Magma.exe*')
         if ($isMagma -or $isStale) {
           if ($isMagma) {
             $backup[$lnk.FullName] = @{ target = $s.TargetPath; args = $s.Arguments; icon = $s.IconLocation; dir = $s.WorkingDirectory }
@@ -85,7 +110,7 @@ function Repair-Shortcuts($magmaExe) {
             $backup[$lnk.FullName] = @{ target = $magmaExe; args = ''; icon = ''; dir = (Split-Path $magmaExe -Parent) }
           }
           $s.TargetPath = $wscript
-          $s.Arguments = '"' + $vbs + '"'
+          $s.Arguments = $VbsArgs
           $s.IconLocation = "$magmaExe,0"
           $s.WorkingDirectory = Split-Path $magmaExe -Parent
           $s.Save()
@@ -108,7 +133,7 @@ function Repair-RunKey($magmaExe) {
   $props = Get-ItemProperty $key -ErrorAction SilentlyContinue
   if (-not $props) { return }
   $vbs = Join-Path $Root 'run.vbs'
-  $want = '"' + (Join-Path $env:WINDIR 'System32\wscript.exe') + '" "' + $vbs + '"'
+  $want = '"' + (Join-Path $env:WINDIR 'System32\wscript.exe') + '" ' + $VbsArgs
   $backupPath = Join-Path $Root 'run-backup.json'
   $backup = @{}
   if (Test-Path $backupPath) {
@@ -120,6 +145,8 @@ function Repair-RunKey($magmaExe) {
     if ($pr.Name -like 'PS*' -or -not ($pr.Value -is [string])) { continue }
     $v = $pr.Value.Trim()
     $exe = if ($v.StartsWith('"')) { $v.Substring(1, [Math]::Max(0, $v.IndexOf('"', 1) - 1)) } else { ($v -split '\s+')[0] }
+    # 예전 형식(//B 없음)으로 걸어 둔 값은 조용한 형식으로만 바꾼다 (백업은 그대로)
+    if ($v -match 'run\.vbs' -and $v -match 'MagmaWand') { if ($v -ne $want) { Set-ItemProperty -Path $key -Name $pr.Name -Value $want; Write-Log "자동 실행 조용한 형식: $($pr.Name)" }; continue }
     if ([IO.Path]::GetFileName($exe) -ine 'Magma.exe') { continue }
     $backup[$pr.Name] = $pr.Value
     Set-ItemProperty -Path $key -Name $pr.Name -Value $want
@@ -192,6 +219,12 @@ function Update-Branding {
       @([Environment]::GetFolderPath('Programs'), 'Magma (마법봉).lnk', 'Magma (Extension).lnk'))) {
     $old = Join-Path $pair[0] $pair[1]; $new = Join-Path $pair[0] $pair[2]
     if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $new)) { Rename-Item -LiteralPath $old -NewName $pair[2]; Write-Log "바로가기 이름 → $($pair[2])" }
+  }
+  # 로그인 때 도는 바로가기도 조용한 형식(//B)으로: 폴더가 지워져도 '스크립트 파일을 찾을 수 없음' 창이 안 뜨게
+  $st = Join-Path ([Environment]::GetFolderPath('Startup')) 'Magma Extension (업데이트 확인).lnk'
+  if (Test-Path -LiteralPath $st) {
+    $sh = New-Object -ComObject WScript.Shell; $s = $sh.CreateShortcut($st)
+    if ($s.Arguments -ne ($VbsArgs + ' /repair')) { $s.TargetPath = (Join-Path $env:WINDIR 'System32\wscript.exe'); $s.Arguments = $VbsArgs + ' /repair'; $s.Save(); Write-Log '시작 프로그램 바로가기 조용한 형식' }
   }
   # 제거 도구도 새 이름을 알게 (예전·새 이름 바로가기 모두 지움)
   $un = Join-Path $Cache 'uninstall.ps1'; $unRoot = Join-Path $Root 'uninstall.ps1'
@@ -402,16 +435,20 @@ function Watch-Magma {
   $wm = New-Object Threading.Mutex($true, 'Local\MagmaWandWatcher', [ref]$wc)
   if (-not $wc) { $wm.Dispose(); return }
   Write-Log '지켜보기 시작'
+  $tick = 0; $goneOnce = $false
   try {
     while ($true) {
       Start-Sleep -Seconds 2
+      if ((++$tick % 300) -eq 0) {   # 10분마다
+        if (Test-MagmaGone) { if ($goneOnce) { Unlink-App; break }; $goneOnce = $true } else { $goneOnce = $false }
+      }
       $vbs = Join-Path $Root 'run.vbs'
       if (-not (Test-Path $vbs)) { break }   # 제거됨
       if (Test-LauncherRunning) { continue }
       if (-not (Get-FreshBareMagma)) { continue }
       Write-Log 'Magma가 실행기 없이 켜짐 → 실행기로 다시 열기'
       Stop-Magma
-      Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + $vbs + '"')
+      Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList $VbsArgs
       for ($i = 0; $i -lt 30 -and -not (Test-LauncherRunning); $i++) { Start-Sleep -Seconds 1 }
     }
   } finally { $wm.ReleaseMutex(); $wm.Dispose() }
@@ -422,9 +459,12 @@ $magma = Find-Magma
 
 if ($Repair) {
   # 로그인할 때 한 번: 업데이트 확인 + Magma 업데이트로 원래대로 돌아간 바로가기 다시 연결
+  $appGone = $false
+  if (Test-MagmaGone) { Start-Sleep -Seconds 60; $appGone = Test-MagmaGone }
   try { Update-Files | Out-Null } catch { Write-Log "업데이트 확인 실패: $_" }
   try { Sync-ChromeExtension } catch { Write-Log "크롬 확장 갱신 실패: $_" }
   try { Update-Branding } catch { Write-Log "이름 바꾸기 실패: $_" }
+  if ($appGone) { Unlink-App; exit 0 }   # 앱 없이 웹에서만 쓰는 경우: 업데이트만 하고 끝 (지켜보기 없음)
   Repair-Shortcuts $magma
   # 로그인 때 Magma가 스스로(자동 실행) 포트 없이 막 켜졌으면: 아직 아무것도 안 했을 때라 묻지 않고 실행기로 다시 연다
   try {
@@ -435,7 +475,7 @@ if ($Repair) {
       if ($age -lt 3 -and $up -lt 15) {
         Write-Log 'Magma가 로그인 때 실행기 없이 켜짐 → 실행기로 다시 열기'
         Stop-Magma
-        Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + (Join-Path $Root 'run.vbs') + '"')
+        Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList $VbsArgs
       }
     }
   } catch { Write-Log "로그인 때 다시 열기 실패: $_" }
@@ -443,7 +483,11 @@ if ($Repair) {
   exit 0
 }
 
-if (-not $magma) { Show-Info "Magma 앱을 찾지 못했어요.`nMagma를 설치한 뒤 다시 실행해 주세요."; exit 1 }
+if (-not $magma) {
+  # 앱을 지운 뒤 남은 바로가기로 열었을 때: 연결을 정리하고 웹 Magma를 연다 (웹 확장은 그대로)
+  if (Test-MagmaGone) { Unlink-App; Start-Process 'https://magma.com/'; exit 0 }
+  Show-Info "Magma 앱을 찾지 못했어요.`nMagma를 설치한 뒤 다시 실행해 주세요."; exit 1
+}
 
 # 실행기는 하나만
 $created = $false

@@ -336,6 +336,9 @@ Magma 되돌리기는 서버가 보드마다 15번까지만 관리해서, 이걸
 **설정 → 앱 → 설치된 앱 → "Magma Extension" → 제거** (예전에 설치했다면 "Magma 마법봉"으로 보일 수 있어요)
 Magma 앱과 그림은 그대로예요.
 
+- **웹에서만 쓰려고 Magma 앱만 지워도 돼요.** 앱 바로가기·시작 프로그램 연결은 저절로 정리되고(다음 로그인 때, 또는 10분 안에), 웹(크롬) 확장은 그대로예요. 단, `%LOCALAPPDATA%\MagmaWand` 폴더는 지우지 마세요. 웹 확장이 그 안에 있어요(지웠다면 설치 파일을 다시 실행하면 돼요).
+- 폴더를 직접 지웠거나 **"스크립트 파일 …\MagmaWand\run.vbs을(를) 찾을 수 없습니다"** 창이 계속 뜨면: **[MagmaExtension-Remove.cmd 내려받기](https://github.com/NampleS/magma-wand/releases/latest/download/MagmaExtension-Remove.cmd)** → 더블클릭(파란 경고 창이 나오면 '추가 정보' → '실행'). 남아 있는 바로가기·시작 프로그램 연결을 모두 찾아 정리해요.
+
 ---
 
 <details>

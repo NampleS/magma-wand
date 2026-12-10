@@ -26,6 +26,10 @@ def run(loc):
             # 예전부터 쓰던 사람처럼 (소식 창이 뜨도록)
             pg.add_init_script("try{if(location.hostname==='magma.com'&&!localStorage.getItem('magmaWand.settings'))localStorage.setItem('magmaWand.settings','{}')}catch(e){}")
             pg.goto(BOARD, wait_until='domcontentloaded'); pg.wait_for_selector('.editor-canvas canvas', timeout=60000); time.sleep(6)
+            # 2026-12: Magma가 손님을 '보기 전용'으로 열고 Join 막대를 띄운다 → 참가해야 도구가 나온다(참가 후 페이지가 다시 그려짐). 시험은 그리지 않는다.
+            j = pg.locator('[data-testid="join-bar-join"]')
+            if j.count():
+                j.first.click(); time.sleep(4); pg.wait_for_selector('.editor-canvas canvas', timeout=60000); time.sleep(5)
             pg.evaluate(src); time.sleep(3)
             ev = lambda js: pg.evaluate(js)
             I = lambda js: ev("(()=>{const I=window.__magmaWand.internals;return (%s)})()" % js)
