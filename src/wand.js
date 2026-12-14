@@ -6,7 +6,7 @@
 // 새 버전이 같은 페이지에 다시 들어오면 옛 버전을 걷어내고 그 자리를 대신한다(새로고침 없이 업데이트).
 (function mwBoot() {
   'use strict';
-  const VERSION = '0.58.0';
+  const VERSION = '0.58.1';
   const isNewer = (a, b) => {
     const pa = String(a).split('.').map(Number), pb = String(b || '0').split('.').map(Number);
     for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
@@ -13942,6 +13942,9 @@ void main(){
   // ---------- 업데이트 소식 (보드 오른쪽 아래 작은 창, ×를 눌러야 닫힘) ----------
   // 배포할 때마다 맨 위에 한 덩어리 추가(한국어·영어 같은 줄 수 — 배포 도구가 검사). 아직 안 본 버전들을 한 창에 묶어 한 번만 보여 준다.
   const NEWS = [
+    { v: '0.58.1',
+      ko: ['★ Ctrl+T 변형(툴바 단추 포함)이 선택 상자만 잡히고 변형 칸이 안 뜨던 문제를 고쳤어요 (Magma 업데이트로 바뀐 부분에 맞춤). 선택 안에서 쓰는 다른 기능들(여러 레이어 함께 변형·이동 등)도 함께 고쳤어요'],
+      en: ['★ Fixed Ctrl+T transform (and the toolbar button) only making a selection box without showing the transform controls (caught up with a Magma update). Other features that use the selection (moving/transforming several layers together, etc.) are fixed too'] },
     { v: '0.58.0',
       ko: ['★ 웹에서만 쓰려고 Magma 앱만 지워도 괜찮아요. 남은 앱 바로가기·시작 프로그램 연결만 저절로 정리되고, 웹(크롬) 확장은 그대로 계속 쓸 수 있어요',
         '★ MagmaWand 폴더가 지워져도 "스크립트 파일 run.vbs를 찾을 수 없음" 창이 더는 뜨지 않아요. 확장을 아예 지우고 싶으면 MagmaExtension-Remove.cmd를 한 번 실행하면 남은 연결까지 정리돼요'],
