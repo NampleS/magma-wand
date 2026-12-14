@@ -545,6 +545,8 @@
         typeof e.renderer.getDrawingSnapshotAsBinary === 'function' && typeof e.renderer.getLayerRawData === 'function');
     } catch { return false; }
   };
+  // 선택 사각형: Magma가 2026-12에 selection.bounds → selection.rect 로 이름을 바꿨다(실측). 둘 다 읽는다.
+  const selB = (se) => (se && (se.bounds || se.rect)) || null;
   function getEditor() {
     if (isEditor(editorRef) && editorRef.element?.isConnected !== false) return editorRef;
     editorRef = null;
@@ -2985,7 +2987,7 @@ void main(){
       }
     }
     const se = E.model.user.selection;
-    ctx.sel = se && se.bounds && se.bounds.w > 0 && se.poly && Array.isArray(se.poly.segments) ? se : null;
+    ctx.sel = se && selB(se) && selB(se).w > 0 && se.poly && Array.isArray(se.poly.segments) ? se : null;
     ctx.needK = ctx.wantB || ctx.up.length > 0 || !!ctx.clipBase || !!ctx.sel || !!(prev && prev.needK);
     ctx.needA = ctx.mul || ctx.lock || !!(prev && prev.needA);
     return ctx;
@@ -3623,7 +3625,7 @@ void main(){
   // 선택 영역이 있으면 획을 그 안으로 잘라낸다 (px = 미리곱셈 RGBA, box 크기, 위에서 아래 줄 순서)
   function advClipToSelection(px, box, premult = true) {
     const E = getEditor();
-    const se = E && E.model.user.selection, sb = se && se.bounds;
+    const se = E && E.model.user.selection, sb = se && selB(se);
     if (!sb || !(sb.w > 0) || !(sb.h > 0) || !se.poly || !Array.isArray(se.poly.segments)) return;
     const oc = new OffscreenCanvas(box.w, box.h), g = oc.getContext('2d', { willReadFrequently: true });
     const path = new Path2D();
@@ -7931,7 +7933,7 @@ void main(){
     const cv = LIV.pool.pop() || document.createElement('canvas');
     cv.width = Math.max(1, Math.round((x1 - x0) * k)); cv.height = Math.max(1, Math.round((y1 - y0) * k)); cv.className = 'mw-liv mw-el';
     const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
-    const u = E.model && E.model.user, sel = u && u.selection && u.selection.bounds && u.selection.bounds.w > 0 ? u.selection.bounds : null;
+    const u = E.model && E.model.user, sel = u && u.selection && selB(u.selection) && selB(u.selection).w > 0 ? selB(u.selection) : null;
     g.save();
     if (sel) { g.beginPath(); g.rect((sel.x - x0) * k, (sel.y - y0) * k, sel.w * k, sel.h * k); g.clip(); }
     const lay = msActive(E), st = aaNum(t.stabilize, 0), sr = st > 0 ? 20 + (80 - 20) * (Math.max(0.01, Math.min(1, st)) - 0.01) / 0.99 : 0;
@@ -9011,7 +9013,7 @@ void main(){
   // 올가미로 다시 긋기 ③ 같은 변형 — 레이어마다 되돌리기 3칸. 선택 모양은 user.selection.poly(보드 좌표 외곽선, 읽기만)에서 얻는다.
   const MS_MAX_SEL = 4;
   function msSelOf(u) {
-    const se = u.selection, b = se && se.bounds;
+    const se = u.selection, b = se && selB(se);
     if (!b || !(b.w > 0) || !(b.h > 0)) return null;
     const segs = se.poly && se.poly.segments;
     if (!Array.isArray(segs) || segs.length !== 1 || !(segs[0].size >= 3)) return { bad: true };
@@ -9025,7 +9027,7 @@ void main(){
     const des = document.querySelector('.selection-tool button[command=deselect]');
     if (des && !des.disabled && !des.classList.contains('disabled')) {
       press(des);
-      if (!await waitFor(() => !(u.selection.bounds.w > 0), 1500)) return '선택을 풀지 못함';
+      if (!await waitFor(() => !((selB(u.selection) || {}).w > 0), 1500)) return '선택을 풀지 못함';
     }
     // ② 원래 선택을 올가미 선택(새 선택 모드, 손떨림 보정 0)으로 한 번에 긋기
     if (!await selectTool('lassoSelectionIcon')) return '올가미 선택으로 바꾸지 못함';
@@ -9038,7 +9040,7 @@ void main(){
       const r = canvas.getBoundingClientRect(), kx = canvas.width / r.width, ky = canvas.height / r.height;
       const buf = sel.pts.map((p) => { const [x, y] = msScreen(p); return [(x - r.left) * kx, (y - r.top) * ky]; });
       await drawLasso(canvas, buf, {});
-      const ok = await waitFor(() => { const b = u.selection.bounds; return Math.abs(b.x - sel.b.x) <= 1 && Math.abs(b.y - sel.b.y) <= 1 && Math.abs(b.w - sel.b.w) <= 1 && Math.abs(b.h - sel.b.h) <= 1; }, 1500);
+      const ok = await waitFor(() => { const b = selB(u.selection) || {}; return Math.abs(b.x - sel.b.x) <= 1 && Math.abs(b.y - sel.b.y) <= 1 && Math.abs(b.w - sel.b.w) <= 1 && Math.abs(b.h - sel.b.h) <= 1; }, 1500);
       if (!ok) return '원래 선택을 다시 긋지 못함';
     } finally {
       if (prevStab) await setStabilizer(prevStab);
@@ -9738,7 +9740,7 @@ void main(){
   function tbxPlan(E) {
     const u = E.model.user, L = msActive(E), D = E.drawing;
     if (!L || L.textData || L.ref || L.locked || L.mask || !layerShown(L)) return null;
-    if (u.selection && u.selection.bounds && u.selection.bounds.w > 0) return null;
+    if (u.selection && selB(u.selection) && selB(u.selection).w > 0) return null;
     const Ls = [L, ...(MS.set.size ? msOthers(E).filter((x) => !x.textData && !x.ref && !x.locked) : [])];
     let box = null;
     for (const X of Ls) {
@@ -9767,7 +9769,7 @@ void main(){
       for (const pad of [0, 1]) { // 축소해 놓아 한 칸 어긋나면 한 칸 넓혀 다시
         const b = pad ? dclip({ x: plan.box.x - 1, y: plan.box.y - 1, w: plan.box.w + 2, h: plan.box.h + 2 }, E) : plan.box;
         err = await msRestoreSel({ pts: [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]], soft: false, b });
-        const q = u.selection.bounds;
+        const q = selB(u.selection) || { x: 0, y: 0, w: 0, h: 0 };
         if (!err && q.x <= plan.box.x && q.y <= plan.box.y && q.x + q.w >= plan.box.x + plan.box.w && q.y + q.h >= plan.box.y + plan.box.h) break;
         err = err || '선택이 그림보다 작음';
       }
@@ -9783,7 +9785,7 @@ void main(){
     } finally { TBX.busy = false; }
   }
   async function deselectAll(E) {
-    const u = E.model.user, has = () => u.selection && u.selection.bounds && u.selection.bounds.w > 0;
+    const u = E.model.user, has = () => u.selection && selB(u.selection) && selB(u.selection).w > 0;
     if (!has()) return true;
     const b = [...document.querySelectorAll('button[command=deselect]')].find((x) => !x.disabled && !x.classList.contains('disabled'));
     if (b) press(b);
@@ -10154,7 +10156,7 @@ void main(){
     const W = E.drawing.w, H = E.drawing.h;
     if (!(W > 0) || W * H > MAX_DOC_PX) { toast('보드가 너무 커서 퀵 마스크를 쓸 수 없어요'); return false; }
     QM.W = W; QM.H = H; QM.mask = new Uint8Array(W * H); QM.undo = []; QM.dirty = false;
-    const se = E.model.user.selection, b = se && se.bounds;
+    const se = E.model.user.selection, b = se && selB(se);
     if (b && b.w > 0 && b.h > 0 && se.poly && Array.isArray(se.poly.segments)) {
       const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
       const g = cv.getContext('2d', { willReadFrequently: true });
@@ -10987,7 +10989,7 @@ void main(){
       } else {
         if (E.model.settings && E.model.settings.pasteNewLayer) fgWarnOnce('pnl', '주의: Magma 설정 "붙여넣기를 새 레이어로"가 켜져 있어 확장/축소·빈틈 닫기로 칠할 때마다 새 레이어가 생겨요');
         const n = Number.isFinite(E.primaryColor) ? E.primaryColor >>> 8 : 0, r = (n >> 16) & 255, g = (n >> 8) & 255, bl = n & 255;
-        const sel = E.model.user.selection, hasSel = !!(sel && sel.bounds && sel.bounds.w > 0 && sel.poly && Array.isArray(sel.poly.segments));
+        const sel = E.model.user.selection, hasSel = !!(sel && selB(sel) && selB(sel).w > 0 && sel.poly && Array.isArray(sel.poly.segments));
         let out, pal = null;
         if (!hasSel) { // 한 가지 색 + 투명도 → 가벼운 팔레트 그림
           pal = [r, g, bl];
@@ -11628,7 +11630,7 @@ void main(){
     if (E.isAltPressed) { toast('Alt를 떼면 채워요 — 다시 눌러 주세요'); return; }
     const erase = !!S.alpha;
     const W = E.drawing.w, H = E.drawing.h;
-    const b = selectionExists() && E.model.user.selection && E.model.user.selection.bounds;
+    const b = selectionExists() && E.model.user.selection && selB(E.model.user.selection);
     const r = b && b.w > 0 ? dclip(rgrow(b, 2), E) : dBox(E);
     const R = { x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 }; // 테두리 픽셀까지 확실히 덮게 1픽셀 바깥
     S.busy = true;
